@@ -83,7 +83,13 @@ cd claude-titan-os
    ~/.claude/sounds/titan_ctl.sh install-agent
    ```
 
-4. **Pre-bake the curated static library (`lines.json`)** (optional offline fallback / mix):
+4. **Install the native macOS Menu Bar toggle** (top-right `waveform` / `speaker.slash` icon):
+   ```bash
+   ./menubar/install_menubar.sh
+   ```
+   Gives you 1-click Mute/Unmute, Start/Stop Daemon (to free RAM), and Test Voice straight from your menu bar.
+
+5. **Pre-bake the curated static library (`lines.json`)** (optional offline fallback / mix):
    ```bash
    uv run --no-project ~/.claude/sounds/titan_speak.py \
      --batch ~/.claude/sounds/custom_lines.json --save
