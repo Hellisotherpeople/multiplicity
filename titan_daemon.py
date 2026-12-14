@@ -515,12 +515,8 @@ def render_multiplicity_audio(
     n_segs = max(1, len(cuts) - 1)
     # Silky 180ms liquid morph crossfade (gentle, velvety, non-jarring)
     xfade = int(sr * 0.180)
-    # `voices` is strictly interleaved by gender [G0, G1, G0, G1, ...], so alternating
-    # even/odd index pools across consecutive segments guarantees strict 50-50 heard parity!
-    even_pool = list(range(0, nv, 2))
-    odd_pool = list(range(1, nv, 2))
-    even_bag: list[int] = []
-    odd_bag: list[int] = []
+    # Shuffled bag over the 50-50 balanced `voices` pool: organic order, exact 50-50 split
+    seg_bag: list[int] = []
     last_vi = -1
 
     for seg_i in range(n_segs):
@@ -543,18 +539,12 @@ def render_multiplicity_audio(
             fo = min(xfade, seg_len // 2)
             win[-fo:] = 0.5 + 0.5 * np.cos(np.pi * np.linspace(0.0, 1.0, fo, dtype=np.float32))
 
-        if odd_pool and (seg_i % 2 == 1):
-            if not odd_bag:
-                odd_bag = odd_pool[:]
-                rng.shuffle(odd_bag)
-            vi = odd_bag.pop(0)
-        else:
-            if not even_bag:
-                even_bag = even_pool[:]
-                rng.shuffle(even_bag)
-            vi = even_bag.pop(0)
-        if vi == last_vi and nv > 1:
-            vi = (vi + 1) % nv
+        if not seg_bag:
+            seg_bag = list(range(nv))
+            rng.shuffle(seg_bag)
+            if last_vi != -1 and nv > 1 and seg_bag[0] == last_vi:
+                seg_bag[0], seg_bag[-1] = seg_bag[-1], seg_bag[0]
+        vi = seg_bag.pop(0)
         last_vi = vi
 
         chunk = voices[vi][s_a:s_b].copy()
@@ -762,14 +752,18 @@ class SpeakerManifold:
         return label, vec
 
     def sample_diverse(self, count: int) -> list[tuple[str, np.ndarray]]:
-        """Sample `count` continuous manifold voices with strict 50-50 gender alternation [F, M, F, M, ...]."""
+        """Sample `count` continuous manifold voices with exact 50-50 gender split in random shuffled order."""
         if self.embeddings is None or self.size == 0 or count <= 0:
             return []
 
         first_g = self._start_gender
         second_g = "M" if first_g == "F" else "F"
-        # Flip starting gender every turn so even single-voice (quick) turns stay strictly 50-50
         self._start_gender = second_g
+
+        n_first = (count + 1) // 2
+        n_second = count // 2
+        genders = [first_g] * n_first + [second_g] * n_second
+        self.rng.shuffle(genders)
 
         f_regs = list(self.by_gender_reg["F"].keys())
         m_regs = list(self.by_gender_reg["M"].keys())
@@ -780,8 +774,7 @@ class SpeakerManifold:
         f_k = 0
         m_k = 0
         sampled: list[tuple[str, np.ndarray]] = []
-        for k in range(count):
-            g = first_g if (k % 2 == 0) else second_g
+        for g in genders:
             if g == "F":
                 rh = f_regs[f_k % len(f_regs)] if f_regs else None
                 f_k += 1
