@@ -1,5 +1,7 @@
 # Local audio assets & runtime state (keep copyrighted voice refs/samples local)
 titan_refs/
+global_refs/
+speaker_bank.npz
 titanfall/
 custom/
 generated/

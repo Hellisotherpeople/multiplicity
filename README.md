@@ -14,18 +14,36 @@ If the daemon isn't running, the hook falls back instantaneously to a shuffled-b
 Claude Code Stop hook (async, stdin JSON w/ transcript_path)
         │
         ▼
-  play_done.py
+  play_done.py  ──► extracts objective turn telemetry:
+        │           tool_calls, edit_calls, parallel_max, needs_decision, turn_type
+        │
         ├── daemon up? ──► POST http://127.0.0.1:7274/speak
         │                        │
         │                        ├─► Qwen3.5-4B-MLX-8bit (pure min-p, top_p=1.0)
-        │                        │     generates a context-aware spoken handoff
+        │                        │     generates an objective, context-aware handoff
         │                        │
-        │                        └─► Qwen3-TTS-12Hz-1.7B-Base-8bit (MLX-Audio)
-        │                              clones next rotated voice + subtle comms EQ
-        │                              plays via non-overlapping afplay
+        │                        ├─► Continuous Speaker Manifold (64+ global human voices)
+        │                        │     samples novel Dirichlet mixtures on the hypersphere
+        │                        │     & runs ONE parallel Metal GPU batch_generate pass
+        │                        │
+        │                        └─► Liquid Voice Mosaic DSP
+        │                              • 16-band DTW syllable alignment
+        │                              • 180 ms raised-cosine liquid morphs
+        │                              • Superposition -> Convergence stereo narrowing
+        │                              • Telemetry-coupled acoustics (quick solo,
+        │                                parallel superposition bloom, closed Aadd9
+        │                                vs open suspended Asus2 for pending decisions)
         │
         └── daemon off? ─► shuffled static rotation (~/.claude/sounds/{custom,titanfall})
 ```
+
+### Building the 64-Voice Global Human Manifold
+
+```bash
+uv run --no-project ~/.claude/sounds/build_voice_bank.py
+```
+
+Uses `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit` to synthesize 64 calm English voices spanning global accents, ages, and vocal registers (in ~45s batched on M4 Pro), then encodes every voice with `Qwen3-TTS-12Hz-1.7B-Base-8bit` into `~/.claude/sounds/speaker_bank.npz`.
 
 ---
 

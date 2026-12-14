@@ -131,13 +131,13 @@ EOF
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>TITAN_VOICE</key>
-    <string>${TITAN_VOICE:-ronin}</string>
+    <string>${TITAN_VOICE:-auto}</string>
     <key>TITAN_MULTIPLICITY</key>
     <string>${TITAN_MULTIPLICITY:-1.0}</string>
     <key>TITAN_MULTIPLICITY_MODE</key>
     <string>${TITAN_MULTIPLICITY_MODE:-mosaic}</string>
     <key>TITAN_BLEND_VOICES</key>
-    <string>${TITAN_BLEND_VOICES:-4}</string>
+    <string>${TITAN_BLEND_VOICES:-5}</string>
     <key>TITAN_CALLSIGN</key>
     <string>${TITAN_CALLSIGN:-Origin}</string>
   </dict>

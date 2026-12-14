@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Claude Code Stop hook audio dispatcher.
+"""Claude Code Stop hook audio dispatcher with literal turn-telemetry extraction.
 
-Reads hook JSON from stdin (extracting the latest user request + assistant reply
-from transcript_path when available). If the local MLX voice daemon on port 7274
-is running, asks it to synthesize a bespoke, context-aware handoff line in a
-rotated voice. Otherwise (or on timeout/error), seamlessly plays the next clip
-from the shuffled static bank (~/.claude/sounds/{titanfall,custom}).
+Reads hook JSON from stdin (parsing the completed turn from transcript_path when
+available), extracts objective turn telemetry (tool_calls, edit_calls, parallel_max,
+needs_decision, turn_type), and sends it to the local MLX Multiplicity daemon on
+port 7274. If the daemon is offline or muted, falls back seamlessly to the shuffled
+static bank (~/.claude/sounds/{custom,titanfall}).
 
 Environment variables:
     CLAUDE_SOUND_MODE          auto (default) | static | off
+    CLAUDE_SOUND_VOICE         optional lead voice filter (e.g. ronin, or empty/auto)
     CLAUDE_SOUND_DYNAMIC_RATIO 0.0..1.0 (default: 1.0 when daemon is up)
     CLAUDE_SOUND_VOL           afplay volume (default: 0.65)
     TITAN_DAEMON_URL           default: http://127.0.0.1:7274
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 BASE = Path.home() / ".claude" / "sounds"
 DIRS = [BASE / "custom", BASE / "titanfall"]
@@ -87,7 +89,8 @@ def _strip_noise(text: str) -> str:
 
 def _extract_text(content: object) -> str:
     if isinstance(content, str):
-        return content.strip()
+        t = content.strip()
+        return "" if t.startswith("<") else t
     if isinstance(content, list):
         parts = []
         for b in content:
@@ -99,7 +102,26 @@ def _extract_text(content: object) -> str:
     return ""
 
 
-def extract_turn_context(hook_payload: dict) -> dict[str, str]:
+def _tool_uses(content: object) -> list[str]:
+    if not isinstance(content, list):
+        return []
+    names: list[str] = []
+    for b in content:
+        if isinstance(b, dict) and b.get("type") == "tool_use":
+            names.append(str(b.get("name", "")))
+    return names
+
+
+def _ends_with_question(text: str) -> bool:
+    t = text.strip()
+    if not t:
+        return False
+    # Check last non-empty line/sentence
+    tail = t[-260:].strip()
+    return tail.endswith("?")
+
+
+def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     project = ""
     cwd = hook_payload.get("cwd")
     if isinstance(cwd, str) and cwd:
@@ -108,14 +130,20 @@ def extract_turn_context(hook_payload: dict) -> dict[str, str]:
     tpath = hook_payload.get("transcript_path")
     last_user = ""
     last_assistant = ""
+    raw_assistant = ""
+    tool_calls = 0
+    edit_calls = 0
+    parallel_max = 0
+    asked_user = False
 
     if isinstance(tpath, str) and os.path.isfile(tpath):
         try:
             with open(tpath, "rb") as f:
                 f.seek(0, os.SEEK_END)
                 size = f.tell()
-                f.seek(max(0, size - 96_000))
+                f.seek(max(0, size - 192_000))
                 tail = f.read().decode("utf-8", errors="ignore")
+
             for line in reversed(tail.splitlines()):
                 line = line.strip()
                 if not line.startswith("{"):
@@ -126,25 +154,63 @@ def extract_turn_context(hook_payload: dict) -> dict[str, str]:
                     continue
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else obj
                 role = msg.get("role") or obj.get("type")
-                txt = _extract_text(msg.get("content"))
-                if not txt:
-                    continue
-                if role == "assistant" and not last_assistant:
-                    last_assistant = _strip_noise(txt)[:700]
-                elif role == "user" and not last_user:
-                    last_user = _strip_noise(txt)[:450]
-                if last_user and last_assistant:
-                    break
+                content = msg.get("content")
+                txt = _extract_text(content)
+
+                if role == "assistant":
+                    t_names = _tool_uses(content)
+                    if t_names:
+                        tool_calls += len(t_names)
+                        parallel_max = max(parallel_max, len(t_names))
+                        for tn in t_names:
+                            if tn in ("Edit", "Write", "NotebookEdit"):
+                                edit_calls += 1
+                            if tn in ("Agent", "Workflow"):
+                                parallel_max = max(parallel_max, 2)
+                            if tn == "AskUserQuestion":
+                                asked_user = True
+                    if txt and not last_assistant:
+                        raw_assistant = txt
+                        last_assistant = _strip_noise(txt)[:700]
+                elif role == "user":
+                    # Stop once we hit the genuine user text prompt that started this turn
+                    if txt:
+                        last_user = _strip_noise(txt)[:450]
+                        break
         except Exception:
             pass
 
     if not last_assistant and isinstance(hook_payload.get("last_assistant_message"), str):
-        last_assistant = _strip_noise(hook_payload["last_assistant_message"])[:700]
+        raw_assistant = hook_payload["last_assistant_message"]
+        last_assistant = _strip_noise(raw_assistant)[:700]
 
-    return {"user": last_user, "assistant": last_assistant, "project": project}
+    needs_decision = asked_user or _ends_with_question(raw_assistant)
+    assistant_chars = len(raw_assistant)
+
+    if parallel_max >= 2:
+        turn_type = "parallel"
+    elif tool_calls == 0 and assistant_chars < 450:
+        turn_type = "quick"
+    else:
+        turn_type = "substantial"
+
+    telemetry = {
+        "turn_type": turn_type,
+        "tool_calls": tool_calls,
+        "edit_calls": edit_calls,
+        "parallel_max": parallel_max,
+        "assistant_chars": assistant_chars,
+        "needs_decision": needs_decision,
+    }
+    return {
+        "user": last_user,
+        "assistant": last_assistant,
+        "project": project,
+        "telemetry": telemetry,
+    }
 
 
-def try_dynamic(hook_payload: dict, print_info: bool = False) -> bool:
+def try_dynamic(hook_payload: dict[str, Any], print_info: bool = False) -> bool:
     if MODE != "auto" or random.random() > DYNAMIC_RATIO:
         return False
     ctx = extract_turn_context(hook_payload)
@@ -170,7 +236,7 @@ def try_dynamic(hook_payload: dict, print_info: bool = False) -> bool:
     return False
 
 
-def read_stdin_json() -> dict:
+def read_stdin_json() -> dict[str, Any]:
     if sys.stdin.isatty():
         return {}
     try:
