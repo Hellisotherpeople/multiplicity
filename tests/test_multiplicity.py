@@ -1,0 +1,234 @@
+"""Fast, GPU-free unit tests for Multiplicity (play_done telemetry, manifold parity, DSP)."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import play_done
+import titan_daemon as td
+
+
+# =============================================================================
+# 1. Transcript Telemetry Extraction (play_done.py)
+# =============================================================================
+
+def _write_transcript(tmp_path: Path, rows: list[dict]) -> Path:
+    p = tmp_path / "session.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return p
+
+
+def test_telemetry_quick_turn(tmp_path: Path):
+    tp = _write_transcript(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-14T07:00:00Z", "message": {"role": "user", "content": "What is 2+2?"}},
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:04Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Four."}]}},
+    ])
+    ctx = play_done.extract_turn_context({"cwd": "/tmp/myproj", "transcript_path": str(tp)})
+    t = ctx["telemetry"]
+    assert ctx["project"] == "myproj"
+    assert t["turn_type"] == "quick"
+    assert t["tool_calls"] == 0
+    assert t["edit_calls"] == 0
+    assert t["needs_decision"] is False
+    assert t["turn_seconds"] == pytest.approx(4.0, abs=0.1)
+
+
+def test_telemetry_parallel_edits_and_open_question(tmp_path: Path):
+    tp = _write_transcript(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-14T07:00:00Z", "message": {"role": "user", "content": "Refactor audio and tests."}},
+        {
+            "type": "assistant",
+            "timestamp": "2026-12-14T07:00:10Z",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "name": "Edit", "input": {}},
+                    {"type": "tool_use", "name": "Write", "input": {}},
+                    {"type": "tool_use", "name": "Bash", "input": {}},
+                ],
+            },
+        },
+        {"type": "user", "timestamp": "2026-12-14T07:00:12Z", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}},
+        {
+            "type": "assistant",
+            "timestamp": "2026-12-14T07:00:25Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Refactored both files and all tests pass. Should I push this branch?"}],
+            },
+        },
+    ])
+    ctx = play_done.extract_turn_context({"cwd": "/Users/test/claude-titan-os", "transcript_path": str(tp)})
+    t = ctx["telemetry"]
+    assert t["turn_type"] == "parallel"
+    assert t["tool_calls"] == 3
+    assert t["edit_calls"] == 2
+    assert t["parallel_max"] == 3
+    assert t["needs_decision"] is True
+    assert t["turn_seconds"] == pytest.approx(25.0, abs=0.1)
+
+
+def test_telemetry_substantial_single_tool(tmp_path: Path):
+    tp = _write_transcript(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-14T07:00:00Z", "message": {"role": "user", "content": "Fix the bug."}},
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:05Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "input": {}}]}},
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:14Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Fixed the off-by-one bug and verified."}]}},
+    ])
+    ctx = play_done.extract_turn_context({"transcript_path": str(tp)})
+    t = ctx["telemetry"]
+    assert t["turn_type"] == "substantial"
+    assert t["edit_calls"] == 1
+    assert t["needs_decision"] is False
+
+
+# =============================================================================
+# 2. SpeakerManifold: 50-50 Gender Parity & Cohesion Geometry
+# =============================================================================
+
+def _make_fake_bank(tmp_path: Path) -> Path:
+    rng = np.random.default_rng(42)
+    embs = []
+    names = []
+    regs = []
+    sources = []
+    # Distinct female cluster vs male cluster on hypersphere
+    f_center = np.zeros(64, dtype=np.float32); f_center[0] = 1.0
+    m_center = np.zeros(64, dtype=np.float32); m_center[1] = 1.0
+    for i in range(12):
+        v = f_center + 0.35 * rng.standard_normal(64).astype(np.float32)
+        v *= 17.5 / float(np.linalg.norm(v))
+        embs.append(v); names.append(f"fem_{i}"); regs.append(("alto", "mezzo", "soprano")[i % 3]); sources.append("global")
+    for i in range(12):
+        v = m_center + 0.35 * rng.standard_normal(64).astype(np.float32)
+        v *= 17.5 / float(np.linalg.norm(v))
+        embs.append(v); names.append(f"male_{i}"); regs.append(("bass", "baritone", "tenor")[i % 3]); sources.append("global")
+
+    p = tmp_path / "speaker_bank.npz"
+    np.savez(
+        p,
+        embeddings=np.stack(embs),
+        names=np.array(names),
+        registers=np.array(regs),
+        sources=np.array(sources),
+        mean_norm=np.array(17.5, dtype=np.float32),
+    )
+    return p
+
+
+def test_manifold_strict_50_50_gender_parity(tmp_path: Path):
+    m = td.SpeakerManifold(_make_fake_bank(tmp_path))
+    assert len(m.female_idx) == 12
+    assert len(m.male_idx) == 12
+
+    for count in (2, 4, 6):
+        for _ in range(10):
+            s = m.sample_diverse(count, cohesion=0.45)
+            assert len(s) == count
+            f_cnt = sum(1 for lbl, _ in s if lbl.startswith("F:"))
+            m_cnt = sum(1 for lbl, _ in s if lbl.startswith("M:"))
+            assert f_cnt == count // 2
+            assert m_cnt == count // 2
+            # Norm preserved on manifold hypersphere
+            for _, vec in s:
+                assert float(np.linalg.norm(vec)) == pytest.approx(17.5, rel=1e-3)
+
+    # Consecutive single-voice (quick) turns strictly balance 50-50
+    singles = [m.sample_diverse(1)[0][0][0] for _ in range(10)]
+    assert singles.count("F") == 5
+    assert singles.count("M") == 5
+
+
+def test_manifold_cohesion_pulls_voices_closer(tmp_path: Path):
+    bank = _make_fake_bank(tmp_path)
+
+    def avg_pairwise_dist(coh: float) -> float:
+        m = td.SpeakerManifold(bank)
+        m.rng = np.random.default_rng(123)
+        dists = []
+        for _ in range(15):
+            vecs = [v for _, v in m.sample_diverse(6, cohesion=coh)]
+            for i in range(len(vecs)):
+                for j in range(i + 1, len(vecs)):
+                    dists.append(float(np.linalg.norm(vecs[i] - vecs[j])))
+        return float(np.mean(dists))
+
+    d_low = avg_pairwise_dist(0.0)
+    d_high = avg_pairwise_dist(0.55)
+    assert d_high < d_low * 0.70
+
+
+# =============================================================================
+# 3. DSP Pipeline: F0 Pitch Tracking, Reverb Cache, Boundaries & Modes
+# =============================================================================
+
+def _synth_voiced_phrase(sr: int = 24000, f0: float = 130.81, dur: float = 2.2) -> np.ndarray:
+    t = np.arange(int(sr * dur), dtype=np.float32) / sr
+    # Harmonic buzz (fundamental + 4 overtones) modulated into 4 word envelopes with clear valleys
+    wave = (
+        0.55 * np.sin(2 * np.pi * f0 * t)
+        + 0.30 * np.sin(2 * np.pi * 2 * f0 * t)
+        + 0.18 * np.sin(2 * np.pi * 3 * f0 * t)
+        + 0.10 * np.sin(2 * np.pi * 4 * f0 * t)
+    )
+    env = np.zeros_like(t)
+    for a, b in [(0.08, 0.46), (0.56, 1.02), (1.14, 1.58), (1.68, 2.10)]:
+        mask = (t >= a) & (t <= b)
+        u = (t[mask] - a) / (b - a)
+        env[mask] = np.maximum(0.0, np.sin(np.pi * u)) ** 0.7
+    return (0.4 * wave * env).astype(np.float32)
+
+
+def test_f0_pitch_tracking_and_pad_chord_difference():
+    sr = 24000
+    sig = _synth_voiced_phrase(sr=sr, f0=130.81)  # C3
+    est = td._estimate_f0_hz(sig, sr)
+    # Should land right on C3 (~130.8 Hz) within 1 semitone
+    assert abs(12.0 * np.log2(est / 130.81)) <= 1.0
+
+    env = np.ones(sr, dtype=np.float32)
+    pad_closed_L, _ = td._make_harmonic_pad(env, sr, sr, root_hz=110.0, open_question=False, onset_chime=False)
+    pad_open_L, _ = td._make_harmonic_pad(env, sr, sr, root_hz=110.0, open_question=True, onset_chime=False)
+
+    # Check FFT energy at major 3rd (277.2 Hz): closed Aadd9 has strong C#4, open Asus2 has none
+    freqs = np.fft.rfftfreq(sr, 1.0 / sr)
+    mag_closed = np.abs(np.fft.rfft(pad_closed_L))
+    mag_open = np.abs(np.fft.rfft(pad_open_L))
+    maj3_band = (freqs >= 272.0) & (freqs <= 282.0)
+    assert float(mag_closed[maj3_band].max()) > float(mag_open[maj3_band].max()) * 5.0
+
+
+def test_reverb_ir_cache_and_all_render_modes():
+    sr = 24000
+    ir1 = td._get_reverb_irs(sr, 1.30)
+    ir2 = td._get_reverb_irs(sr, 1.30)
+    assert ir1 is ir2  # exact cached tuple object
+
+    voices = [_synth_voiced_phrase(sr=sr, f0=f) for f in (110.0, 210.0, 130.0, 235.0)]
+    for mode, ttype, open_q in [
+        ("mosaic", "quick", False),
+        ("mosaic", "substantial", False),
+        ("mosaic", "parallel", False),
+        ("mosaic", "substantial", True),
+        ("choir", "substantial", False),
+        ("solo", "substantial", False),
+    ]:
+        rendered = td.render_multiplicity_audio(
+            voices[:1] if ttype == "quick" else voices,
+            sr,
+            amount=1.0,
+            mode=mode,
+            turn_type=ttype,
+            open_question=open_q,
+        )
+        out = td.finalize_wav(rendered, sr)
+        assert out.ndim == 2 and out.shape[1] == 2
+        assert np.isfinite(out).all()
+        assert float(np.abs(out).max()) <= 0.96
+        assert float(np.sqrt(np.mean(out**2))) > 0.02

@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Claude Code Stop hook audio dispatcher with literal turn-telemetry extraction.
+"""Claude Code Stop & Notification hook audio dispatcher with turn-telemetry extraction.
 
-Reads hook JSON from stdin (parsing the completed turn from transcript_path when
-available), extracts objective turn telemetry (tool_calls, edit_calls, parallel_max,
-needs_decision, turn_type), and sends it to the local MLX Multiplicity daemon on
-port 7274. If the daemon is offline or muted, falls back seamlessly to the shuffled
-static bank (~/.claude/sounds/{custom,titanfall}).
-
-Environment variables:
-    CLAUDE_SOUND_MODE          auto (default) | static | off
-    CLAUDE_SOUND_VOICE         optional lead voice filter (e.g. ronin, or empty/auto)
-    CLAUDE_SOUND_DYNAMIC_RATIO 0.0..1.0 (default: 1.0 when daemon is up)
-    CLAUDE_SOUND_VOL           afplay volume (default: 0.65)
-    TITAN_DAEMON_URL           default: http://127.0.0.1:7274
+Features:
+  - Respects manual mute (~/.claude/sounds/.muted), mic-active auto-mute
+    (~/.claude/sounds/.auto_muted), and live menu bar volume (~/.claude/sounds/.volume).
+  - Plays an immediate soft onset chime (Aadd9 done vs Asus2 open/approval) the
+    millisecond the hook fires while the local MLX daemon renders the spoken mosaic.
+  - Extracts objective turn telemetry from transcript_path (tool_calls, edit_calls,
+    parallel_max, needs_decision, turn_seconds, turn_type).
+  - Supports `--event notification` for Claude Code Notification hooks (permission
+    prompts and elicitation dialogs).
+  - Seamless offline fallback to shuffled static clips (~/.claude/sounds/{custom,titanfall}).
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import random
@@ -28,13 +27,25 @@ from typing import Any
 
 BASE = Path.home() / ".claude" / "sounds"
 DIRS = [BASE / "custom", BASE / "titanfall"]
+CHIMES_DIR = BASE / "chimes"
 QUEUE_FILE = BASE / ".queue.json"
 MUTE_FILE = BASE / ".muted"
+AUTO_MUTE_FILE = BASE / ".auto_muted"
 VOL_FILE = BASE / ".volume"
+CONFIG_FILE = BASE / "config.json"
 DAEMON_URL = os.environ.get("TITAN_DAEMON_URL", "http://127.0.0.1:7274").rstrip("/")
 MODE = os.environ.get("CLAUDE_SOUND_MODE", "auto").lower()
 DYNAMIC_RATIO = float(os.environ.get("CLAUDE_SOUND_DYNAMIC_RATIO", "1.0"))
 VOICE_FILTER = os.environ.get("CLAUDE_SOUND_VOICE", "").strip().lower()
+
+
+def load_config() -> dict[str, Any]:
+    try:
+        if CONFIG_FILE.exists():
+            return json.loads(CONFIG_FILE.read_text())
+    except Exception:
+        pass
+    return {}
 
 
 def current_volume() -> str:
@@ -46,6 +57,23 @@ def current_volume() -> str:
     except Exception:
         pass
     return os.environ.get("CLAUDE_SOUND_VOL", "0.65")
+
+
+def is_muted() -> bool:
+    return MODE == "off" or MUTE_FILE.exists() or AUTO_MUTE_FILE.exists()
+
+
+def play_instant_chime(open_question: bool, volume: str) -> None:
+    chime = CHIMES_DIR / ("chime_open.wav" if open_question else "chime_done.wav")
+    if chime.exists():
+        try:
+            subprocess.Popen(
+                ["afplay", "-v", volume, str(chime)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
 
 
 def all_clips() -> list[str]:
@@ -116,20 +144,21 @@ def _extract_text(content: object) -> str:
 def _tool_uses(content: object) -> list[str]:
     if not isinstance(content, list):
         return []
-    names: list[str] = []
-    for b in content:
-        if isinstance(b, dict) and b.get("type") == "tool_use":
-            names.append(str(b.get("name", "")))
-    return names
+    return [str(b.get("name", "")) for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
 
 
 def _ends_with_question(text: str) -> bool:
     t = text.strip()
-    if not t:
-        return False
-    # Check last non-empty line/sentence
-    tail = t[-260:].strip()
-    return tail.endswith("?")
+    return bool(t and t[-260:].strip().endswith("?"))
+
+
+def _parse_iso_ts(val: object) -> float | None:
+    if not isinstance(val, str) or not val:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(val.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
 
 
 def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
@@ -146,6 +175,8 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     edit_calls = 0
     parallel_max = 0
     asked_user = False
+    end_ts: float | None = None
+    start_ts: float | None = None
 
     if isinstance(tpath, str) and os.path.isfile(tpath):
         try:
@@ -163,12 +194,15 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
                     obj = json.loads(line)
                 except Exception:
                     continue
+                ts = _parse_iso_ts(obj.get("timestamp"))
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else obj
                 role = msg.get("role") or obj.get("type")
                 content = msg.get("content")
                 txt = _extract_text(content)
 
                 if role == "assistant":
+                    if end_ts is None and ts is not None:
+                        end_ts = ts
                     t_names = _tool_uses(content)
                     if t_names:
                         tool_calls += len(t_names)
@@ -184,9 +218,10 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
                         raw_assistant = txt
                         last_assistant = _strip_noise(txt)[:700]
                 elif role == "user":
-                    # Stop once we hit the genuine user text prompt that started this turn
                     if txt:
                         last_user = _strip_noise(txt)[:450]
+                        if ts is not None:
+                            start_ts = ts
                         break
         except Exception:
             pass
@@ -197,6 +232,7 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
 
     needs_decision = asked_user or _ends_with_question(raw_assistant)
     assistant_chars = len(raw_assistant)
+    turn_seconds = max(0.0, round(end_ts - start_ts, 2)) if (start_ts is not None and end_ts is not None) else None
 
     if parallel_max >= 2:
         turn_type = "parallel"
@@ -205,7 +241,7 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     else:
         turn_type = "substantial"
 
-    telemetry = {
+    telemetry: dict[str, Any] = {
         "turn_type": turn_type,
         "tool_calls": tool_calls,
         "edit_calls": edit_calls,
@@ -213,6 +249,9 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
         "assistant_chars": assistant_chars,
         "needs_decision": needs_decision,
     }
+    if turn_seconds is not None:
+        telemetry["turn_seconds"] = turn_seconds
+
     return {
         "user": last_user,
         "assistant": last_assistant,
@@ -221,23 +260,16 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def try_dynamic(hook_payload: dict[str, Any], print_info: bool = False) -> bool:
-    if MODE != "auto" or random.random() > DYNAMIC_RATIO:
-        return False
-    ctx = extract_turn_context(hook_payload)
-    ctx["play"] = True
-    ctx["volume"] = current_volume()
-    if VOICE_FILTER and VOICE_FILTER != "auto":
-        ctx["titan"] = VOICE_FILTER
-    body = json.dumps(ctx).encode("utf-8")
+def post_json(endpoint: str, payload: dict[str, Any], timeout: float = 25.0, print_info: bool = False) -> bool:
+    body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        f"{DAEMON_URL}/speak",
+        f"{DAEMON_URL}{endpoint}",
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=25.0) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 200:
                 if print_info:
                     print(resp.read().decode("utf-8", errors="ignore"))
@@ -258,7 +290,7 @@ def read_stdin_json() -> dict[str, Any]:
 
 
 def main() -> int:
-    if MODE == "off" or MUTE_FILE.exists():
+    if is_muted():
         return 0
     if "--list" in sys.argv:
         for c in all_clips():
@@ -267,17 +299,57 @@ def main() -> int:
 
     print_info = "--print" in sys.argv
     force_static = "--static" in sys.argv
-    payload = read_stdin_json()
+    event = "stop"
+    if "--event" in sys.argv:
+        idx = sys.argv.index("--event")
+        if idx + 1 < len(sys.argv):
+            event = sys.argv[idx + 1].strip().lower()
 
-    if not force_static and try_dynamic(payload, print_info=print_info):
+    payload = read_stdin_json()
+    vol = current_volume()
+    cfg = load_config()
+    want_chime = bool(cfg.get("instant_chime", True))
+
+    if event == "notification":
+        if want_chime:
+            play_instant_chime(open_question=True, volume=vol)
+        project = Path(payload["cwd"]).name if isinstance(payload.get("cwd"), str) and payload.get("cwd") else ""
+        ntype = str(payload.get("notification_type") or payload.get("matcher") or "permission_prompt")
+        post_json(
+            "/notify",
+            {"notification_type": ntype, "project": project, "play": True, "volume": vol},
+            timeout=15.0,
+            print_info=print_info,
+        )
         return 0
+
+    ctx = extract_turn_context(payload)
+    telem = ctx["telemetry"]
+    open_q = bool(telem.get("needs_decision", False))
+
+    # Minimum turn duration threshold: if configured > 0 and turn was shorter, play only the soft chime
+    min_secs = float(cfg.get("min_turn_seconds", 0.0) or 0.0)
+    t_secs = telem.get("turn_seconds")
+    if min_secs > 0.0 and isinstance(t_secs, (int, float)) and t_secs < min_secs:
+        play_instant_chime(open_question=open_q, volume=vol)
+        return 0
+
+    if not force_static and MODE == "auto" and random.random() <= DYNAMIC_RATIO:
+        if want_chime:
+            play_instant_chime(open_question=open_q, volume=vol)
+        ctx["play"] = True
+        ctx["volume"] = vol
+        if VOICE_FILTER and VOICE_FILTER != "auto":
+            ctx["titan"] = VOICE_FILTER
+        if post_json("/speak", ctx, timeout=25.0, print_info=print_info):
+            return 0
 
     clip = next_static_clip()
     if not clip:
         return 0
     if print_info:
         print(clip)
-    subprocess.run(["afplay", "-v", current_volume(), clip], check=False)
+    subprocess.run(["afplay", "-v", vol, clip], check=False)
     return 0
 
 

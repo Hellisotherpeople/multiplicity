@@ -11,7 +11,7 @@ PLIST="$HOME/Library/LaunchAgents/com.claude.titan-os-menubar.plist"
 mkdir -p "$APP/Contents/MacOS" "$RES" "$HOME/Library/LaunchAgents"
 
 echo "Compiling MultiplicityMenuBar.app..."
-swiftc -O -framework AppKit "$SRC_DIR/MultiplicityMenuBar.swift" -o "$BIN"
+swiftc -O -framework AppKit -framework CoreAudio "$SRC_DIR/MultiplicityMenuBar.swift" -o "$BIN"
 
 # Generate bespoke AppIcon.icns via native CoreGraphics + iconutil
 TMP_ICONSET="$(mktemp -d)/AppIcon.iconset"

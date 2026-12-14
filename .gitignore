@@ -8,11 +8,16 @@ generated/
 *.wav
 *.ogg
 *.mp3
+!assets/samples/*.mp3
 *.m4a
 *.log
 *.pid
 .queue.json
 .muted
+.auto_muted
+.auto_mute_pref
 .volume
+config.json
+chimes/
 __pycache__/
 .DS_Store

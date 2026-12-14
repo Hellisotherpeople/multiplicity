@@ -138,8 +138,14 @@ EOF
     <string>${TITAN_MULTIPLICITY_MODE:-mosaic}</string>
     <key>TITAN_BLEND_VOICES</key>
     <string>${TITAN_BLEND_VOICES:-5}</string>
+    <key>TITAN_COHESION</key>
+    <string>${TITAN_COHESION:-0.45}</string>
     <key>TITAN_CALLSIGN</key>
     <string>${TITAN_CALLSIGN:-Origin}</string>
+    <key>TITAN_LLM_MODEL</key>
+    <string>${TITAN_LLM_MODEL:-mlx-community/Qwen3.5-4B-MLX-8bit}</string>
+    <key>TITAN_TTS_MODEL</key>
+    <string>${TITAN_TTS_MODEL:-mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -166,6 +172,7 @@ PLIST_EOF
 
   mute)
     touch "$BASE/.muted"
+    curl -sf --max-time 1 -X POST -H "Content-Type: application/json" -d '{}' "$URL/stop-audio" >/dev/null 2>&1 || true
     pkill -f "afplay.*sounds" 2>/dev/null || true
     echo "Muted Claude sound hook ($BASE/.muted)."
     ;;
