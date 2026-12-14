@@ -12,5 +12,7 @@ generated/
 *.log
 *.pid
 .queue.json
+.muted
+.volume
 __pycache__/
 .DS_Store

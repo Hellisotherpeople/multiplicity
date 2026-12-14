@@ -5,6 +5,8 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var statusItem: NSStatusItem!
     private var statusHeaderItem: NSMenuItem!
     private var toggleSoundItem: NSMenuItem!
+    private var volumeLabel: NSTextField!
+    private var volumeSlider: NSSlider!
     private var daemonStatusItem: NSMenuItem!
     private var toggleDaemonItem: NSMenuItem!
     private var testItem: NSMenuItem!
@@ -16,6 +18,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private let soundsDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude/sounds")
     private var muteFile: URL { soundsDir.appendingPathComponent(".muted") }
+    private var volumeFile: URL { soundsDir.appendingPathComponent(".volume") }
     private var daemonPlist: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/com.claude.titan-os.plist")
@@ -24,6 +27,38 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     private var isMuted: Bool {
         FileManager.default.fileExists(atPath: muteFile.path)
+    }
+
+    private func readVolume() -> Double {
+        if let raw = try? String(contentsOf: volumeFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let v = Double(raw), v >= 0.05 && v <= 1.0 {
+            return v
+        }
+        return 0.65
+    }
+
+    private func writeVolume(_ v: Double) {
+        let clamped = min(max(v, 0.05), 1.0)
+        try? String(format: "%.2f\n", clamped).write(to: volumeFile, atomically: true, encoding: .utf8)
+    }
+
+    private func makeVolumeMenuItem() -> NSMenuItem {
+        let item = NSMenuItem()
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 46))
+
+        volumeLabel = NSTextField(labelWithString: "Volume: 65%")
+        volumeLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        volumeLabel.textColor = .secondaryLabelColor
+        volumeLabel.frame = NSRect(x: 16, y: 24, width: 188, height: 16)
+        container.addSubview(volumeLabel)
+
+        volumeSlider = NSSlider(value: readVolume(), minValue: 0.05, maxValue: 1.0, target: self, action: #selector(volumeChanged(_:)))
+        volumeSlider.isContinuous = true
+        volumeSlider.frame = NSRect(x: 16, y: 4, width: 188, height: 20)
+        container.addSubview(volumeSlider)
+
+        item.view = container
+        return item
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -39,6 +74,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         toggleSoundItem.target = self
         menu.addItem(toggleSoundItem)
 
+        menu.addItem(makeVolumeMenuItem())
         menu.addItem(NSMenuItem.separator())
 
         daemonStatusItem = NSMenuItem(title: "Daemon: Checking…", action: nil, keyEquivalent: "")
@@ -145,6 +181,10 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
         statusHeaderItem.title = muted ? "Multiplicity: Muted" : "Multiplicity: Active"
         toggleSoundItem.title = muted ? "Turn Sound On" : "Mute Sound"
+        let vol = readVolume()
+        volumeSlider.doubleValue = vol
+        volumeLabel.stringValue = "Volume: \(Int(round(vol * 100)))%"
+        volumeSlider.isEnabled = !muted
         testItem.isEnabled = !muted && daemonUp
 
         if daemonUp {
@@ -177,6 +217,12 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 self.refreshIconAndLabels()
             }
         }.resume()
+    }
+
+    @objc private func volumeChanged(_ sender: NSSlider) {
+        let v = sender.doubleValue
+        writeVolume(v)
+        volumeLabel.stringValue = "Volume: \(Int(round(v * 100)))%"
     }
 
     @objc private func toggleSound() {

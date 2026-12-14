@@ -1085,8 +1085,21 @@ class TitanEngine:
         sf.write(str(out_path), audio, sr, subtype="PCM_16")
         return len(audio) / sr, tts_s, labels
 
+    def _resolve_volume(self, volume: str | float | None) -> str:
+        if volume is not None and str(volume).strip():
+            return str(volume).strip()
+        vol_file = BASE / ".volume"
+        try:
+            if vol_file.exists():
+                v = float(vol_file.read_text().strip())
+                if 0.0 <= v <= 1.5:
+                    return f"{v:.2f}"
+        except Exception:
+            pass
+        return str(DEFAULT_VOL)
+
     def play_async(self, wav_path: Path, volume: str | None = None) -> None:
-        vol = str(volume or DEFAULT_VOL)
+        vol = self._resolve_volume(volume)
         with self.play_lock:
             if self.current_player and self.current_player.poll() is None:
                 try:

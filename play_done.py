@@ -30,11 +30,22 @@ BASE = Path.home() / ".claude" / "sounds"
 DIRS = [BASE / "custom", BASE / "titanfall"]
 QUEUE_FILE = BASE / ".queue.json"
 MUTE_FILE = BASE / ".muted"
-DEFAULT_VOL = os.environ.get("CLAUDE_SOUND_VOL", "0.65")
+VOL_FILE = BASE / ".volume"
 DAEMON_URL = os.environ.get("TITAN_DAEMON_URL", "http://127.0.0.1:7274").rstrip("/")
 MODE = os.environ.get("CLAUDE_SOUND_MODE", "auto").lower()
 DYNAMIC_RATIO = float(os.environ.get("CLAUDE_SOUND_DYNAMIC_RATIO", "1.0"))
 VOICE_FILTER = os.environ.get("CLAUDE_SOUND_VOICE", "").strip().lower()
+
+
+def current_volume() -> str:
+    try:
+        if VOL_FILE.exists():
+            v = float(VOL_FILE.read_text().strip())
+            if 0.0 <= v <= 1.5:
+                return f"{v:.2f}"
+    except Exception:
+        pass
+    return os.environ.get("CLAUDE_SOUND_VOL", "0.65")
 
 
 def all_clips() -> list[str]:
@@ -215,7 +226,7 @@ def try_dynamic(hook_payload: dict[str, Any], print_info: bool = False) -> bool:
         return False
     ctx = extract_turn_context(hook_payload)
     ctx["play"] = True
-    ctx["volume"] = DEFAULT_VOL
+    ctx["volume"] = current_volume()
     if VOICE_FILTER and VOICE_FILTER != "auto":
         ctx["titan"] = VOICE_FILTER
     body = json.dumps(ctx).encode("utf-8")
@@ -266,7 +277,7 @@ def main() -> int:
         return 0
     if print_info:
         print(clip)
-    subprocess.run(["afplay", "-v", str(DEFAULT_VOL), clip], check=False)
+    subprocess.run(["afplay", "-v", current_volume(), clip], check=False)
     return 0
 
 
