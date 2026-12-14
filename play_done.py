@@ -159,7 +159,7 @@ def try_dynamic(hook_payload: dict, print_info: bool = False) -> bool:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
             if resp.status == 200:
                 if print_info:
                     print(resp.read().decode("utf-8", errors="ignore"))

@@ -102,8 +102,8 @@ uv run --no-project ~/.claude/sounds/titan_speak.py \
 | `CLAUDE_SOUND_DYNAMIC_RATIO` | `1.0` | Probability (`0.0`–`1.0`) of using the live LLM daemon vs static bank (e.g. `0.7` mixes 70% live + 30% classics) |
 | `CLAUDE_SOUND_VOL` | `0.65` | `afplay` volume |
 | `TITAN_VOICE` | `auto` | Daemon default voice (`ronin`, `bt`, ..., or `auto` shuffled rotation) |
-| `TITAN_MULTIPLICITY` | `1.0` | Stereo ghost chorus + micro-glitch shimmer + real dual-voice blend intensity (`0.0` = off, `1.0` = default, `1.5` = intense) |
-| `TITAN_VOICE_BLEND` | `1` | Synthesize and time-align a contrasting real voice in wide stereo unison on the closing clause (`1` = on, `0` = off) |
+| `TITAN_MULTIPLICITY` | `1.0` | 20-voice warm consonant stereo crowd + silky micro-shimmer + spatial tail intensity (`0.0` = off, `1.0` = default, `1.5` = intense) |
+| `TITAN_BLEND_VOICES` | `3` | Number of contrasting real voices synthesized and DTW-aligned syllable-for-syllable across the full utterance (`3` = 4-voice real quartet + 16 crowd layers) |
 | `TITAN_CALLSIGN` | `Origin` | Title used for the human partner (e.g. `Origin`, `Anchor`, `Architect`, `Navigator`, `Pilot`) |
 | `TITAN_LLM_MODEL` | `mlx-community/Qwen3.5-4B-MLX-8bit` | Local MLX LLM repo |
 | `TITAN_TTS_MODEL` | `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit` | Local MLX voice-cloning TTS repo |
