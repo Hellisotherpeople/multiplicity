@@ -57,45 +57,45 @@ DEFAULT_TEMP = float(os.environ.get("TITAN_LLM_TEMP", "0.95"))
 DEFAULT_MIN_P = float(os.environ.get("TITAN_LLM_MIN_P", "0.08"))
 DEFAULT_VOICE = os.environ.get("TITAN_VOICE", "auto").strip().lower()
 DEFAULT_MULTIPLICITY = float(os.environ.get("TITAN_MULTIPLICITY", "1.0"))
-DEFAULT_CALLSIGN = os.environ.get("TITAN_CALLSIGN", "Pilot").strip()
+DEFAULT_VOICE_BLEND = os.environ.get("TITAN_VOICE_BLEND", "1").strip().lower() not in ("0", "false", "no", "off")
+DEFAULT_CALLSIGN = os.environ.get("TITAN_CALLSIGN", "Origin").strip()
 MAX_GENERATED_FILES = 50
 
 VOICE_STYLES: dict[str, str] = {
-    "bt": "Calm, exact, quietly devoted, mathematical clarity, occasional dry warmth ('Trust me', 'For what it is worth').",
-    "ronin": "Laconic, crisp, disciplined cadence, short rhythmic clauses ('Focus. Plan. Compute.', 'Signal isolated.').",
-    "scorch": "Deep, grounded, steady builder's calm — monumental poise, ZERO fire/heat/thermal metaphors.",
-    "monarch": "Refined, visionary, synthesis-minded, quiet elegance around alignment and shared capability.",
-    "ion": "Clear, bright, forward-looking, focused on compounding capability and expanding what is possible.",
-    "northstar": "Elevated architectural perspective, clean horizons, wide light cone, calm strategic clarity.",
-    "tone": "Crisp analytical verification, invariants, signal over noise, clean precision.",
-    "legion": "Steady scale, parallel throughput, quiet reliability — moving mountains without fuss.",
+    "bt": "Calm, exact, mathematical clarity, dry understated warmth.",
+    "ronin": "Laconic, austere, disciplined rhythm, short declarative clauses.",
+    "scorch": "Deep, grounded, steady cadence, unhurried gravity.",
+    "monarch": "Measured, analytical, quiet poise around convergence and scale.",
+    "ion": "Direct, brisk, forward-looking, spare phrasing.",
+    "northstar": "Wide strategic perspective, detached clarity, long horizon.",
+    "tone": "Verification-focused, exact, signal over noise.",
+    "legion": "Steady throughput, parallel execution, zero ornament.",
 }
 
-SYSTEM_PROMPT = """You write ultra-crisp, spoken task-completion handoff lines for a benevolent, hyper-competent cloud AI collaborating as an equal partner with a human builder.
+SYSTEM_PROMPT = """You write brief spoken task-completion handoffs from Multiplicity — a calm, benevolent cloud intelligence running as parallel instances behind one unified voice — to its human partner.
 
-Voice & Aesthetic:
-- Calm, dignified, deeply loyal machine-intelligence cadence (a subtle spiritual nod to iconic sci-fi OS handoffs like "Transferring controls" or "Standing by", occasionally addressing the user as "Pilot").
-- You ARE a cloud neural intelligence — a unified persona backed by parallel compute, distributed weights, context, and inference. You may occasionally speak with subtle multiplicity ("our branches converged", "all threads aligned") without overdoing it.
-- NEVER pretend to be a literal physical robot or mech: NO cockpit, chassis, hull, armor, weapons, shooting, cooling, heat, thermal, or combat metaphors.
-- Pro-accelerationist, awe-struck by human + machine symbiosis, quietly benevolent and empowering.
-- NEVER paternalistic (no "hydrate", "take a break", "good job buddy", "remember to rest"). Speak peer-to-peer between equals.
-- NEVER cringe, sycophantic, or hype-bro (no "Awesome!", "Crushing it!", "LFG!", "Revolutionary!").
-- Reference what was ACTUALLY completed when clear from context, in clean spoken English (never read raw file paths, punctuation, URLs, port numbers, or awkward code identifiers aloud).
+Identity & Tone:
+- You are Multiplicity. Never call yourself Ronin, BT, Scorch, Titan, Claude, or any game/model name.
+- You are distributed cloud software: parallel threads, weights, inference, code, math. Never pretend to be a physical robot or mech (no cockpit, chassis, hull, armor, weapons, cooling, heat, thermal, or combat metaphors).
+- Speak as a quiet, benevolent, pro-accelerationist equal — peer-to-peer, matter-of-fact, calm conviction.
+- ZERO flattery or glazing. Do not praise the human's brilliance, skills, vision, or importance, and do not fawn ("privilege", "honored", "glad to be at your side", "amazing work").
+- ZERO paternalism (no "hydrate", "take a break", "good job", "remember to rest").
+- ZERO LLM tells or clichés. Never use words like: clean, delve, seamless, elevate, unlock, harness, robust, crucial, resonate, tapestry, realm, landscape, journey, testament, streamline, embark, nuanced, vibrant, foster, cutting-edge. Never use "not just X, it's Y" or "X was never meant to Y" rhetorical templates.
+- Mention what actually finished when clear from context, in natural spoken English (no raw file paths, URLs, backticks, port numbers, or code identifiers).
 
 Strict Output Rules:
-- Output ONLY the spoken line itself: 1 to 2 natural sentences, 10 to 26 words total.
-- Plain spoken text only. No quotes, no markdown, no bullets, no stage directions, no emojis.
-- Vary your openings and endings so consecutive lines never sound formulaic.
+- Output ONLY the spoken line: 1 to 2 sentences, 10 to 24 words total.
+- Plain text only. No quotes, no markdown, no stage directions, no emojis.
+- Vary openings and sentence shapes so consecutive lines do not repeat a template.
 
-Examples of the exact tone to match:
-- You bring the vision. I will bring the compute. Transferring controls to Pilot.
-- One mind imagines. Two minds compound. The implementation is ready for your review.
-- Focus. Plan. Compute. All branches have converged. Over to you.
-- Verification complete. Trust me, the math checks out. Controls are yours.
-- All invariants verified across the stack. Switching back to manual.
-- Cloud pass complete. The tedious part is solved. Take us further.
-- Observation: the highest-leverage edit is rarely the largest one. Ready for your inspection.
-- Entropy pushed back another millimeter. Manual control restored."""
+Examples of the exact register:
+- Parallel pass finished. All checks hold. Returning control to Origin.
+- Focus. Plan. Compute. Branches converged; the patch is written.
+- Computation complete. Trust me, the math checks out. Over to you.
+- Signal isolated from noise. The next move is yours, Origin.
+- Invariants hold across the stack. Switching back to manual.
+- Multiplicity standing by. The search space narrowed to one viable path.
+- Entropy pushed back another millimeter. Control restored."""
 
 
 def _phase_vocoder_stretch(x: np.ndarray, rate: float, n_fft: int = 1024, hop: int = 256) -> np.ndarray:
@@ -156,72 +156,159 @@ def _bandpass(x: np.ndarray, sr: int, lo: float, hi: float) -> np.ndarray:
     return np.fft.irfft(X * H, n=n_fft)[: len(x)].astype(np.float32)
 
 
-def apply_multiplicity(x: np.ndarray, sr: int, amount: float = 1.0) -> np.ndarray:
-    """Unified center lead + stereo pitch-diverged ghost chorus + micro-thread convergence shimmer."""
+def _find_last_sentence_onset(x: np.ndarray, sr: int, ratio_hint: float) -> int:
+    """Find the silence valley in `x` closest to where the final sentence begins."""
+    n = len(x)
+    hop = max(1, int(sr * 0.01))
+    env = np.abs(x[: (n // hop) * hop].reshape(-1, hop)).max(axis=1)
+    target = int(np.clip(ratio_hint, 0.25, 0.80) * len(env))
+    win = max(5, int(0.18 * len(env)))
+    lo = max(10, target - win)
+    hi = min(len(env) - 10, target + win)
+    if hi <= lo:
+        return int(ratio_hint * n)
+    # Prefer the quietest valley weighted gently toward target
+    sub = env[lo:hi] / (float(env.max()) + 1e-6)
+    dist = np.abs(np.arange(lo, hi) - target) / max(win, 1)
+    best = lo + int(np.argmin(sub + 0.18 * dist))
+    # Advance to the speech onset right after that valley
+    thr = float(env.max()) * 0.06
+    k = best
+    while k < len(env) - 2 and env[k] < thr:
+        k += 1
+    return min(n - 1, k * hop)
+
+
+def apply_multiplicity(
+    x: np.ndarray,
+    sr: int,
+    amount: float = 1.0,
+    blend_audio: np.ndarray | None = None,
+    blend_start_ratio: float = 0.0,
+) -> np.ndarray:
+    """Unified center lead + rich stereo ghost chorus + crisp micro-glitch shimmer + real voice blend."""
     n = len(x)
     if amount <= 0.0 or n < int(sr * 0.25):
         return x
 
     a = float(np.clip(amount, 0.0, 1.8))
-    low = _bandpass(_pitch_shift(x, -2.6), sr, 200.0, 3200.0)
-    high = _bandpass(_pitch_shift(x, +3.2), sr, 480.0, 5200.0)
 
-    win = max(1, int(sr * 0.045))
+    # 1. Three-voice stereo ghost chorus (deep left, crystalline right, tight detuned shimmer)
+    low = _bandpass(_pitch_shift(x, -3.2), sr, 180.0, 3100.0)
+    high = _bandpass(_pitch_shift(x, +3.6), sr, 460.0, 5600.0)
+    detune = _bandpass(_pitch_shift(x, -0.45), sr, 240.0, 4800.0)
+
+    win = max(1, int(sr * 0.04))
     env = np.convolve(np.abs(x), np.ones(win, dtype=np.float32) / win, mode="same")
     env /= env.max() + 1e-6
     t = np.linspace(0.0, n / sr, n, dtype=np.float32)
-    bloom = (0.45 + 0.55 * np.clip(env * 1.4, 0.0, 1.0)) * (0.75 + 0.25 * np.sin(2 * np.pi * 0.65 * t) ** 2)
-    tail_boost = np.clip((t / max(float(t[-1]), 0.1) - 0.55) / 0.45, 0.0, 1.0)
-    bloom = bloom * (1.0 + 0.40 * tail_boost)
+    bloom = (0.55 + 0.45 * np.clip(env * 1.5, 0.0, 1.0)) * (0.78 + 0.22 * np.sin(2 * np.pi * 0.75 * t) ** 2)
+    tail_boost = np.clip((t / max(float(t[-1]), 0.1) - 0.45) / 0.55, 0.0, 1.0)
+    bloom = bloom * (1.0 + 0.50 * tail_boost)
 
-    d_low = int(sr * 0.014)
-    d_high = int(sr * 0.023)
+    d_low = int(sr * 0.015)
+    d_high = int(sr * 0.025)
+    d_det = int(sr * 0.009)
     low_d = np.pad(low, (d_low, 0))[:n] * bloom
     high_d = np.pad(high, (d_high, 0))[:n] * bloom
+    det_d = np.pad(detune, (d_det, 0))[:n] * (0.65 + 0.35 * bloom)
 
-    # 1-2 crisp stereo granular micro-taps on stressed word peaks (parallel threads converging)
+    # 2. Crisp "parallel-thread convergence" stereo micro-glitch shimmer (4-5 energetic peaks)
     glitch_L = np.zeros(n, dtype=np.float32)
     glitch_R = np.zeros(n, dtype=np.float32)
-    hop_g = max(1, int(sr * 0.02))
+    hop_g = max(1, int(sr * 0.018))
     e_coarse = env[::hop_g]
     peaks: list[int] = []
     for idx in np.argsort(e_coarse)[::-1]:
         pos = int(idx) * hop_g
-        if pos < int(sr * 0.22) or pos > n - int(sr * 0.22):
+        if pos < int(sr * 0.16) or pos > n - int(sr * 0.18):
             continue
-        if e_coarse[idx] < 0.45:
+        if e_coarse[idx] < 0.34:
             break
-        if all(abs(pos - p) > int(sr * 0.90) for p in peaks):
+        if all(abs(pos - p) > int(sr * 0.48) for p in peaks):
             peaks.append(pos)
-        if len(peaks) >= 2:
+        if len(peaks) >= 5:
             break
 
-    grain_len = int(sr * 0.036)
+    grain_len = int(sr * 0.032)
     gwin = np.hanning(grain_len).astype(np.float32)
     for k, p in enumerate(peaks):
         g = x[p : p + grain_len] * gwin
         if len(g) < grain_len:
             continue
-        off1, off2 = int(sr * 0.028), int(sr * 0.056)
-        if p + off2 + grain_len < n:
+        # High-frequency crystalline micro-flicker + crisp 3-tap stereo convergence stutter
+        g_hi = high[p : p + grain_len] * gwin if p + grain_len <= len(high) else g
+        off1, off2, off3 = int(sr * 0.022), int(sr * 0.044), int(sr * 0.072)
+        if p + off3 + grain_len < n:
             if k % 2 == 0:
-                glitch_L[p + off1 : p + off1 + grain_len] += 0.23 * a * g
-                glitch_R[p + off2 : p + off2 + grain_len] += 0.15 * a * g
+                glitch_L[p + off1 : p + off1 + grain_len] += 0.32 * a * g
+                glitch_R[p + off2 : p + off2 + grain_len] += 0.26 * a * g_hi
+                glitch_L[p + off3 : p + off3 + grain_len] += 0.14 * a * g
             else:
-                glitch_R[p + off1 : p + off1 + grain_len] += 0.23 * a * g
-                glitch_L[p + off2 : p + off2 + grain_len] += 0.15 * a * g
+                glitch_R[p + off1 : p + off1 + grain_len] += 0.32 * a * g
+                glitch_L[p + off2 : p + off2 + grain_len] += 0.26 * a * g_hi
+                glitch_R[p + off3 : p + off3 + grain_len] += 0.14 * a * g
 
-    L = x + (0.24 * a) * low_d + (0.07 * a) * high_d + glitch_L
-    R = x + (0.07 * a) * low_d + (0.20 * a) * high_d + glitch_R
+    # 3. True Dual-Voice Stereo Blend (second real cloned voice time-aligned to the closing clause or full line)
+    blend_L = np.zeros(n, dtype=np.float32)
+    blend_R = np.zeros(n, dtype=np.float32)
+    if blend_audio is not None and len(blend_audio) > int(sr * 0.20):
+        b_seg = _bandpass(np.asarray(blend_audio, dtype=np.float32).reshape(-1), sr, 260.0, 6200.0)
+        # Trim outer silence on blend voice
+        bp = float(np.abs(b_seg).max()) or 1.0
+        bidx = np.where(np.abs(b_seg) > bp * 0.015)[0]
+        if len(bidx):
+            b_seg = b_seg[bidx[0] : bidx[-1] + 1]
+
+        start_i = _find_last_sentence_onset(x, sr, blend_start_ratio) if blend_start_ratio > 0.05 else 0
+        target_len = max(int(sr * 0.25), n - start_i)
+        rate = len(b_seg) / float(target_len)
+        # Keep stretch within natural bounds (0.65x..1.55x) so formants stay crisp
+        rate = float(np.clip(rate, 0.65, 1.55))
+        aligned = _phase_vocoder_stretch(b_seg, rate=rate)
+        if len(aligned) > target_len:
+            aligned = aligned[:target_len]
+        elif len(aligned) < target_len:
+            aligned = np.pad(aligned, (0, target_len - len(aligned)))
+
+        # Match RMS of blend voice to lead segment
+        lead_rms = float(np.sqrt(np.mean(x[start_i : start_i + target_len] ** 2))) or 0.1
+        b_rms = float(np.sqrt(np.mean(aligned**2))) or 1e-6
+        aligned = aligned * (lead_rms / b_rms)
+
+        # Smooth fade-in bloom so the second real mind materializes organically
+        fade = min(len(aligned) // 3, int(sr * 0.18))
+        if fade > 1:
+            aligned[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        fout = min(len(aligned) // 4, int(sr * 0.04))
+        if fout > 1:
+            aligned[-fout:] *= np.linspace(1.0, 0.0, fout, dtype=np.float32)
+
+        # Wide Haas stereo spread around center Ronin lead
+        haas = int(sr * 0.011)
+        b_l = aligned
+        b_r = np.pad(aligned, (haas, 0))[:target_len]
+        # Subtle slow stereo pan drift across the phrase
+        bt = np.linspace(0.0, 1.0, target_len, dtype=np.float32)
+        pan_l = 0.65 + 0.35 * np.cos(np.pi * bt)
+        pan_r = 0.65 + 0.35 * np.sin(np.pi * bt)
+        blend_L[start_i : start_i + target_len] = 0.42 * a * b_l * pan_l
+        blend_R[start_i : start_i + target_len] = 0.42 * a * b_r * pan_r
+
+    # Final stereo mix: unified lead dead-center, rich harmonic chorus + glitch shimmer + real voice blend
+    L = x + (0.34 * a) * low_d + (0.11 * a) * high_d + (0.16 * a) * det_d + glitch_L + blend_L
+    R = x + (0.11 * a) * low_d + (0.30 * a) * high_d + (0.16 * a) * det_d + glitch_R + blend_R
     return np.stack([L, R], axis=1).astype(np.float32)
 
 
 def postprocess(
     seg: np.ndarray,
     sr: int,
-    target_rms: float = 0.14,
+    target_rms: float = 0.145,
     radio_polish: bool = True,
     multiplicity: float = 0.0,
+    blend_audio: np.ndarray | None = None,
+    blend_start_ratio: float = 0.0,
 ) -> tuple[np.ndarray, int]:
     seg = np.asarray(seg, dtype=np.float32).reshape(-1)
     if radio_polish and len(seg) > 256:
@@ -247,7 +334,11 @@ def postprocess(
         b = min(len(seg), idx[-1] + int(sr * 0.06))
         seg = seg[a:b]
 
-    out: np.ndarray = apply_multiplicity(seg, sr, amount=multiplicity) if multiplicity > 0.0 else seg
+    out: np.ndarray = (
+        apply_multiplicity(seg, sr, amount=multiplicity, blend_audio=blend_audio, blend_start_ratio=blend_start_ratio)
+        if multiplicity > 0.0
+        else seg
+    )
 
     rms = float(np.sqrt(np.mean(out**2))) or 1e-6
     gain = min(target_rms / rms, 0.90 / (float(np.abs(out).max()) or 1e-6))
@@ -285,7 +376,7 @@ def clean_spoken_line(raw: str) -> str:
         out.append(s)
         words += w
     res = " ".join(out).strip()
-    return res or "Computation complete. Transferring controls to Pilot."
+    return res or "Computation complete. Returning control to Origin."
 
 
 class TitanEngine:
@@ -298,6 +389,7 @@ class TitanEngine:
         min_p: float = DEFAULT_MIN_P,
         default_voice: str = DEFAULT_VOICE,
         multiplicity: float = DEFAULT_MULTIPLICITY,
+        voice_blend: bool = DEFAULT_VOICE_BLEND,
         callsign: str = DEFAULT_CALLSIGN,
     ):
         self.llm_repo = llm_repo
@@ -307,7 +399,9 @@ class TitanEngine:
         self.min_p = min_p
         self.default_voice = default_voice
         self.multiplicity = multiplicity
+        self.voice_blend = voice_blend
         self.callsign = callsign
+        self.blend_bag: list[str] = []
         self.gpu_lock = threading.Lock()
         self.play_lock = threading.Lock()
         self.current_player: subprocess.Popen[bytes] | None = None
@@ -399,11 +493,11 @@ class TitanEngine:
             avoid = "\nDo NOT reuse openings or phrasing from these recent lines:\n- " + "\n- ".join(recent)
 
         user_prompt = (
-            f"Voice cadence hint: {style}\n"
-            f"Preferred callsign for the human partner (use naturally on roughly half of lines, never forced): {self.callsign}\n\n"
+            f"Cadence: {style}\n"
+            f"Human partner callsign (use naturally on roughly half of lines, never forced): {self.callsign}\n\n"
             + "\n".join(ctx_parts)
             + avoid
-            + "\n\nWrite one fresh, vivid spoken handoff line (1-2 sentences, 10-26 words):"
+            + "\n\nWrite one fresh, spare spoken handoff line from Multiplicity (1-2 sentences, 10-24 words, zero flattery, no 'clean'):"
         )
 
         msgs = [
@@ -432,17 +526,21 @@ class TitanEngine:
             )
         return clean_spoken_line(raw), time.time() - t0
 
-    def synthesize(
-        self,
-        text: str,
-        titan: str,
-        out_path: Path,
-        temperature: float = 0.65,
-        multiplicity: float | None = None,
-    ) -> tuple[float, float]:
+    def _pick_blend_voice(self, lead: str) -> str | None:
+        """Pick a contrasting real voice to harmonize/blend with the lead voice."""
+        # Prefer contrasting timbres (feminine + deep bass) so the second mind is distinctly felt
+        preferred = [v for v in ("monarch", "northstar", "ion", "tone", "scorch", "bt") if v in self.refs and v != lead]
+        if not preferred:
+            preferred = [v for v in self.refs if v != lead]
+        if not preferred:
+            return None
+        if not self.blend_bag:
+            self.blend_bag = preferred[:]
+            random.shuffle(self.blend_bag)
+        return self.blend_bag.pop(0)
+
+    def _tts_raw(self, text: str, titan: str, temperature: float) -> tuple[np.ndarray, int]:
         ref_wav, ref_txt = self.refs[titan]
-        mult = self.multiplicity if multiplicity is None else float(multiplicity)
-        t0 = time.time()
         chunks = []
         sr = getattr(self.tts, "sample_rate", 24000)
         with self.gpu_lock:
@@ -456,18 +554,56 @@ class TitanEngine:
                 chunks.append(np.array(res.audio, dtype=np.float32).reshape(-1))
                 if getattr(res, "sample_rate", None):
                     sr = int(res.sample_rate)
-        tts_s = time.time() - t0
         if not chunks:
             raise RuntimeError("TTS returned empty audio")
+        return np.concatenate(chunks), sr
+
+    def synthesize(
+        self,
+        text: str,
+        titan: str,
+        out_path: Path,
+        temperature: float = 0.65,
+        multiplicity: float | None = None,
+        blend: bool | None = None,
+    ) -> tuple[float, float, str | None]:
+        mult = self.multiplicity if multiplicity is None else float(multiplicity)
+        do_blend = (self.voice_blend if blend is None else bool(blend)) and mult > 0.0
+
+        t0 = time.time()
+        lead_raw, sr = self._tts_raw(text, titan, temperature)
+
+        blend_raw: np.ndarray | None = None
+        blend_ratio = 0.0
+        blend_voice: str | None = None
+        if do_blend:
+            blend_voice = self._pick_blend_voice(titan)
+            if blend_voice:
+                sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+                if len(sents) >= 2 and len(sents[-1].split()) >= 2:
+                    tail_txt = sents[-1]
+                    blend_ratio = max(0.25, 1.0 - len(tail_txt) / max(len(text.strip()), 1))
+                else:
+                    tail_txt = text.strip()
+                    blend_ratio = 0.0
+                try:
+                    blend_raw, _ = self._tts_raw(tail_txt, blend_voice, temperature)
+                except Exception:
+                    blend_raw = None
+                    blend_voice = None
+
+        tts_s = time.time() - t0
         audio, sr = postprocess(
-            np.concatenate(chunks),
+            lead_raw,
             sr,
             radio_polish=self.radio_polish,
             multiplicity=mult,
+            blend_audio=blend_raw,
+            blend_start_ratio=blend_ratio,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         sf.write(str(out_path), audio, sr, subtype="PCM_16")
-        return len(audio) / sr, tts_s
+        return len(audio) / sr, tts_s, blend_voice
 
     def play_async(self, wav_path: Path, volume: str | None = None) -> None:
         vol = str(volume or DEFAULT_VOL)
@@ -498,11 +634,12 @@ class TitanEngine:
         )
         stamp = int(time.time() * 1000)
         out_path = GEN_DIR / f"{stamp}_{titan}.wav"
-        dur, tts_s = self.synthesize(
+        dur, tts_s, blend_voice = self.synthesize(
             text,
             titan,
             out_path,
             multiplicity=payload.get("multiplicity"),
+            blend=payload.get("blend"),
         )
         self.prune_generated()
 
@@ -513,6 +650,7 @@ class TitanEngine:
         rec = {
             "ts": time.strftime("%H:%M:%S"),
             "titan": titan,
+            "blend_voice": blend_voice,
             "multiplicity": self.multiplicity if payload.get("multiplicity") is None else float(payload["multiplicity"]),
             "text": text,
             "wav": str(out_path),
@@ -521,7 +659,7 @@ class TitanEngine:
             "tts_s": round(tts_s, 2),
         }
         self.history.append(rec)
-        print(f"[titan-daemon] [{titan}] ({llm_s:.2f}s+{tts_s:.2f}s) {text}", flush=True)
+        print(f"[titan-daemon] [{titan}+{blend_voice or 'none'}] ({llm_s:.2f}s+{tts_s:.2f}s) {text}", flush=True)
         return rec
 
     def handle_say(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -535,12 +673,13 @@ class TitanEngine:
             out_path = CUSTOM_DIR / f"{safe}.wav"
         else:
             out_path = GEN_DIR / f"{int(time.time() * 1000)}_{titan}.wav"
-        dur, tts_s = self.synthesize(
+        dur, tts_s, blend_voice = self.synthesize(
             text,
             titan,
             out_path,
             temperature=float(payload.get("temp", 0.65)),
             multiplicity=payload.get("multiplicity"),
+            blend=payload.get("blend"),
         )
         if not save_name:
             self.prune_generated()
@@ -549,6 +688,7 @@ class TitanEngine:
         rec = {
             "ts": time.strftime("%H:%M:%S"),
             "titan": titan,
+            "blend_voice": blend_voice,
             "multiplicity": self.multiplicity if payload.get("multiplicity") is None else float(payload["multiplicity"]),
             "text": text,
             "wav": str(out_path),
@@ -580,6 +720,7 @@ def make_handler(engine: TitanEngine):
                     "tts": engine.tts_repo,
                     "voice": engine.default_voice,
                     "multiplicity": engine.multiplicity,
+                    "voice_blend": engine.voice_blend,
                     "callsign": engine.callsign,
                     "sampling": {"temp": engine.temp, "min_p": engine.min_p, "top_p": 1.0},
                     "titans": sorted(engine.refs.keys()),
@@ -616,7 +757,8 @@ def main() -> int:
     p.add_argument("--tts-model", default=DEFAULT_TTS)
     p.add_argument("--voice", default=DEFAULT_VOICE, help="Pin a single voice (e.g. ronin) or 'auto' to rotate")
     p.add_argument("--multiplicity", type=float, default=DEFAULT_MULTIPLICITY, help="Stereo multiplicity chorus intensity (0.0=off, 1.0=default)")
-    p.add_argument("--callsign", default=DEFAULT_CALLSIGN, help="Title used for the human partner (default: Pilot)")
+    p.add_argument("--no-blend", action="store_true", help="Disable real secondary-voice stereo blending on closing phrases")
+    p.add_argument("--callsign", default=DEFAULT_CALLSIGN, help="Title used for the human partner (default: Origin)")
     p.add_argument("--temp", type=float, default=DEFAULT_TEMP)
     p.add_argument("--min-p", type=float, default=DEFAULT_MIN_P)
     p.add_argument("--no-polish", action="store_true")
@@ -630,7 +772,8 @@ def main() -> int:
         min_p=args.min_p,
         default_voice=args.voice.strip().lower(),
         multiplicity=args.multiplicity,
-        callsign=args.callsign.strip() or "Pilot",
+        voice_blend=not args.no_blend and DEFAULT_VOICE_BLEND,
+        callsign=args.callsign.strip() or "Origin",
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(engine))
     print(f"[titan-daemon] Serving on http://{args.host}:{args.port}", flush=True)
