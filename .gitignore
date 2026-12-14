@@ -1,0 +1,14 @@
+# Local audio assets & runtime state (keep copyrighted voice refs/samples local)
+titan_refs/
+titanfall/
+custom/
+generated/
+*.wav
+*.ogg
+*.mp3
+*.m4a
+*.log
+*.pid
+.queue.json
+__pycache__/
+.DS_Store
