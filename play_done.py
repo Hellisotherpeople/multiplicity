@@ -27,6 +27,7 @@ from pathlib import Path
 BASE = Path.home() / ".claude" / "sounds"
 DIRS = [BASE / "custom", BASE / "titanfall"]
 QUEUE_FILE = BASE / ".queue.json"
+MUTE_FILE = BASE / ".muted"
 DEFAULT_VOL = os.environ.get("CLAUDE_SOUND_VOL", "0.65")
 DAEMON_URL = os.environ.get("TITAN_DAEMON_URL", "http://127.0.0.1:7274").rstrip("/")
 MODE = os.environ.get("CLAUDE_SOUND_MODE", "auto").lower()
@@ -180,7 +181,7 @@ def read_stdin_json() -> dict:
 
 
 def main() -> int:
-    if MODE == "off":
+    if MODE == "off" or MUTE_FILE.exists():
         return 0
     if "--list" in sys.argv:
         for c in all_clips():

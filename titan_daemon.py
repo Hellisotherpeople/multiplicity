@@ -374,10 +374,10 @@ def _shimmer_reverb(
     shim_L = _fft_convolve(up_oct, ir_sL)
     shim_R = _fft_convolve(up_oct, ir_sR)
 
-    # Apply 38ms pre-delay so consonants remain razor-clear before the dreamy cloud blossoms
+    # Apply pre-delay so consonants remain razor-clear before the warm dreamy cloud blossoms
     pd = int(sr * predelay_ms / 1000.0)
-    out_L = np.pad(hall_L + 0.44 * shim_L, (pd, 0))
-    out_R = np.pad(hall_R + 0.44 * shim_R, (pd, 0))
+    out_L = np.pad(hall_L + 0.28 * shim_L, (pd, 0))
+    out_R = np.pad(hall_R + 0.28 * shim_R, (pd, 0))
     return out_L.astype(np.float32), out_R.astype(np.float32)
 
 
@@ -441,28 +441,24 @@ def apply_large_multiplicity(
     amount: float = 1.0,
     extra_voices: list[np.ndarray] | None = None,
 ) -> np.ndarray:
-    """Dreamy, vast, effortlessly intelligible Large-Scale Multiplicity engine.
+    """Warm, radiant, dreamy, effortlessly intelligible Large-Scale Multiplicity engine.
 
-    Layers:
-      1. Reverse-formant dreamy pre-swell (~300ms before speech) — distant voices coalescing.
-      2. Crystal-clear center anchor + tight DTW-locked 4-voice real vocal quartet (<6ms)
-         so every single word is effortless and pleasant on first listen.
-      3. 14 formant-warped distinct vocal tracts (0.78x..1.26x) in consonant unison.
-      4. 1,000-voice phase-randomized formant-preserving Whisper Halo (wide silk stereo).
-      5. Asynchronous Dreamy Ghost Voices — soft, reverbed real secondary minds whispering
-         slightly ahead (-75ms) and drifting behind (+125ms, +235ms) across wide stereo so
-         your brain hears a true swarm of minds floating in space and time!
-      6. Valhalla-style Stereo Shimmer Reverb (1.65s velvety hall + +12st angelic octave shimmer,
-         38ms pre-delay so speech stays crystal-clear while trailing into a glowing dreamy cloud).
-      7. Warm Aadd9 Harmonic Manifold Pad breathing with the voice + silky micro-shimmers.
+    Zero spooky/ghostly cues (no reverse swells, no pre-echo whispers, no breathy phase-noise).
+    Instead builds vast, sunlit, benevolent scale from:
+      1. Tight DTW-locked 4-voice real vocal quartet upfront (effortless clarity).
+      2. 14 phase-coherent formant-warped vocal tracts (0.82x..1.20x) + subtle warm
+         micro-detunes — full-bodied, living choir presence across the full stereo field.
+      3. Gentle trailing stereo ensemble echoes (+75ms, +145ms) — grand hall depth, never haunted.
+      4. Warm Golden Shimmer Reverb (1.25s silky hall + gentle +12st luminous shimmer, 42ms pre-delay).
+      5. Soft Aadd9 Harmonic Pad breathing warmly underneath + clean silky center presence.
     """
     n_core = len(lead)
     if amount <= 0.0 or n_core < int(sr * 0.25):
         return lead
 
     a = float(np.clip(amount, 0.0, 1.8))
-    pre_pad = int(sr * 0.32)   # spacious room for dreamy pre-swell & -75ms pre-whisper ghosts
-    tail_pad = int(sr * 1.45)  # lush 1.45s dreamy shimmer & chord glow tail
+    pre_pad = int(sr * 0.04)   # clean natural onset (no spooky reverse inhale)
+    tail_pad = int(sr * 1.15)  # warm dreamy 1.15s golden shimmer & chord glow tail
     n = pre_pad + n_core + tail_pad
     rng = np.random.default_rng(7274 + (n_core % 997))
 
@@ -484,7 +480,6 @@ def apply_large_multiplicity(
     vstfts = [_stft_mag_phase(v) for v in voices]
     nv = len(voices)
 
-    # Dry intelligible center bus vs lush dreamy wet/crowd bus
     dry_L = np.zeros(n, dtype=np.float32)
     dry_R = np.zeros(n, dtype=np.float32)
     crowd_L = np.zeros(n, dtype=np.float32)
@@ -499,41 +494,18 @@ def apply_large_multiplicity(
     hf_env = np.convolve(np.abs(hf), np.ones(win_c, dtype=np.float32) / win_c, mode="same")
     hf_env /= hf_env.max() + 1e-6
     crowd_duck = np.ones(n, dtype=np.float32)
-    crowd_duck[pre_pad : pre_pad + n_core] = 1.0 - 0.36 * np.clip(hf_env * 1.4, 0.0, 1.0)
+    crowd_duck[pre_pad : pre_pad + n_core] = 1.0 - 0.34 * np.clip(hf_env * 1.4, 0.0, 1.0)
 
     def place(sig: np.ndarray, ms_offset: float) -> np.ndarray:
-        ms = (pre_pad / sr) * 1000.0 + ms_offset
-        if ms >= 0.0:
-            return _delay_ms(sig, sr, ms, n)
-        skip = int(sr * (-ms) / 1000.0)
-        res = np.zeros(n, dtype=np.float32)
-        if skip < len(sig):
-            take = min(len(sig) - skip, n)
-            res[:take] = sig[skip : skip + take]
-        return res
+        return _delay_ms(sig, sr, (pre_pad / sr) * 1000.0 + max(0.0, ms_offset), n)
 
-    # --- 1. Dreamy Reverse-Formant Pre-Swell (~300ms before speech) ---
-    first_chunk_len = min(int(sr * 0.36), n_core)
-    first_mix = sum(v[:first_chunk_len] for v in voices) / nv
-    rev_src = _bandpass(first_mix[::-1].copy(), sr, 260.0, 3800.0)
-    rm, rp, rw, rpad = _stft_mag_phase(rev_src, n_fft=512, hop=128)
-    rev_L = _formant_warp_stft(rm, rp, rw, rpad, 0.92, hop=128, phase_jitter=0.92, rng=rng)[:first_chunk_len]
-    rev_R = _formant_warp_stft(rm, rp, rw, rpad, 1.08, hop=128, phase_jitter=0.92, rng=rng)[:first_chunk_len]
-    swell_env = np.linspace(0.0, 1.0, len(rev_L), dtype=np.float32) ** 2.1
-    s_tail = min(len(swell_env) // 5, int(sr * 0.04))
-    if s_tail > 1:
-        swell_env[-s_tail:] *= np.linspace(1.0, 0.0, s_tail, dtype=np.float32)
-    p0 = max(0, pre_pad - len(rev_L) + int(sr * 0.05))
-    crowd_L[p0 : p0 + len(rev_L)] += 0.50 * a * rev_L * swell_env
-    crowd_R[p0 : p0 + len(rev_R)] += 0.50 * a * rev_R * swell_env
-
-    # --- 2. Crystal-Clear Anchored Core Quartet (effortless speech intelligibility) ---
-    dry_L[pre_pad : pre_pad + n_core] += 1.05 * voices[0]
-    dry_R[pre_pad : pre_pad + n_core] += 1.05 * voices[0]
+    # --- 1. Crystal-Clear Anchored Real Quartet (warm, solid, effortless first-listen clarity) ---
+    dry_L[pre_pad : pre_pad + n_core] += 1.08 * voices[0]
+    dry_R[pre_pad : pre_pad + n_core] += 1.08 * voices[0]
     quartet_specs = [
-        (3.5, -0.42, 0.52 * a, 170.0, 5600.0),
-        (4.8, +0.42, 0.52 * a, 240.0, 6000.0),
-        (6.2,  0.00, 0.40 * a, 200.0, 5600.0),
+        (3.5, -0.46, 0.62 * a, 160.0, 5800.0),
+        (5.0, +0.46, 0.62 * a, 220.0, 6200.0),
+        (7.0,  0.00, 0.48 * a, 190.0, 5800.0),
     ]
     for k, v_sig in enumerate(voices[1:4]):
         dms, pan, gq, lo, hi = quartet_specs[k % len(quartet_specs)]
@@ -542,130 +514,84 @@ def apply_large_multiplicity(
         dry_L += gq * np.cos(ang) * s
         dry_R += gq * np.sin(ang) * s
 
-    # --- 3. 14 Formant-Warped Vocal Tracts (dozens of distinct physical vocal tracts in unison) ---
+    # --- 2. 14 Solid, Phase-Coherent Formant-Warped Vocal Tracts (warm sunlit choir, zero whispery ghostliness!) ---
     t_arr = np.linspace(0.0, n / sr, n, dtype=np.float32)
     prog = np.clip((t_arr - pre_pad / sr) / max(n_core / sr, 0.1), 0.0, 1.0)
-    choir_swell = (0.80 + 0.40 * np.clip((prog - 0.25) / 0.75, 0.0, 1.0)) * crowd_duck
+    choir_swell = (0.82 + 0.36 * np.clip((prog - 0.25) / 0.75, 0.0, 1.0)) * crowd_duck
 
     TRACTS = [
-        (2, 0.78, 0.30, 14.0, -0.94, 0.25,  90, 2500, 0.33),
-        (0, 0.84, 0.24, 11.0, -0.78, 0.26, 130, 3100, 0.45),
-        (2, 0.89, 0.36, 23.0, -0.86, 0.24, 150, 3200, 0.39),
-        (1, 0.93, 0.28, 18.0, -0.60, 0.25, 180, 3400, 0.51),
-        (3, 0.96, 0.38, 30.0, -0.96, 0.22, 200, 3200, 0.37),
-        (0, 0.98, 0.20, 13.0, -0.40, 0.24, 180, 3600, 0.57),
-        (1, 1.03, 0.20, 14.0, +0.40, 0.24, 200, 3600, 0.54),
-        (3, 1.06, 0.28, 20.0, +0.62, 0.25, 220, 3700, 0.48),
-        (0, 1.10, 0.36, 26.0, +0.84, 0.24, 240, 3800, 0.42),
-        (1, 1.15, 0.30, 17.0, +0.76, 0.25, 280, 4000, 0.50),
-        (3, 1.21, 0.38, 32.0, +0.95, 0.22, 320, 4200, 0.36),
-        (1, 1.26, 0.46, 38.0, +0.90, 0.19, 380, 4400, 0.31),
-        (2, 0.86, 0.52, 46.0, -0.70, 0.19, 160, 2600, 0.28),
-        (3, 1.14, 0.52, 50.0, +0.70, 0.19, 280, 3400, 0.29),
+        # (voice_idx, formant_ratio, delay_ms, pan, gain, lo, hi, lfo) — ALL phase_jitter=0.0!
+        (2, 0.82, 12.0, -0.92, 0.28,  95, 2800, 0.35),
+        (0, 0.86,  9.5, -0.76, 0.29, 130, 3400, 0.46),
+        (2, 0.90, 20.0, -0.85, 0.26, 150, 3500, 0.41),
+        (1, 0.93, 15.5, -0.60, 0.28, 180, 3800, 0.52),
+        (3, 0.96, 26.0, -0.95, 0.24, 200, 3600, 0.38),
+        (0, 0.98, 11.0, -0.38, 0.27, 180, 4000, 0.57),
+        (1, 1.02, 12.0, +0.38, 0.27, 200, 4000, 0.55),
+        (3, 1.05, 17.0, +0.60, 0.28, 220, 4100, 0.49),
+        (0, 1.09, 22.0, +0.82, 0.26, 240, 4200, 0.43),
+        (1, 1.13, 14.5, +0.74, 0.27, 260, 4400, 0.51),
+        (3, 1.17, 27.0, +0.94, 0.24, 300, 4600, 0.37),
+        (1, 1.21, 32.0, +0.88, 0.21, 340, 4800, 0.32),
+        (2, 0.88, 36.0, -0.66, 0.21, 150, 3000, 0.29),
+        (3, 1.12, 39.0, +0.66, 0.21, 260, 3600, 0.31),
     ]
-    for idx_t, (vi, fr, pj, dms, pan, g, lo, hi, lfo) in enumerate(TRACTS):
+    for idx_t, (vi, fr, dms, pan, g, lo, hi, lfo) in enumerate(TRACTS):
         vm, vp, vw, vpad = vstfts[vi % nv]
-        warped = _bandpass(_formant_warp_stft(vm, vp, vw, vpad, fr, phase_jitter=pj, rng=rng)[:n_core], sr, lo, hi)
-        lfo_e = 0.74 + 0.26 * np.sin(2.0 * np.pi * lfo * t_arr + idx_t) ** 2
+        warped = _bandpass(_formant_warp_stft(vm, vp, vw, vpad, fr, phase_jitter=0.0)[:n_core], sr, lo, hi)
+        lfo_e = 0.78 + 0.22 * np.sin(2.0 * np.pi * lfo * t_arr + idx_t) ** 2
         sig = place(warped, dms) * lfo_e * choir_swell
         ang = (pan + 1.0) * (np.pi / 4.0)
         crowd_L += (g * a) * np.cos(ang) * sig
         crowd_R += (g * a) * np.sin(ang) * sig
 
-    # --- 4. 1,000-Voice Phase-Randomized Whisper Halo (silky dreamy multitude bed) ---
-    avg_mag = sum(m for m, _, _, _ in vstfts) / nv
-    halo_L_raw = _formant_warp_stft(avg_mag, vstfts[0][1], vstfts[0][2], vstfts[0][3], 0.93, phase_jitter=1.0, rng=rng)[:n_core]
-    halo_R_raw = _formant_warp_stft(avg_mag, vstfts[0][1], vstfts[0][2], vstfts[0][3], 1.07, phase_jitter=1.0, rng=rng)[:n_core]
-    halo_L = place(_bandpass(halo_L_raw, sr, 420.0, 4000.0), 20.0) * choir_swell
-    halo_R = place(_bandpass(halo_R_raw, sr, 420.0, 4000.0), 28.0) * choir_swell
-    h_rms = float(np.sqrt(np.mean(halo_L**2 + halo_R**2) * 0.5)) or 1e-6
-    h_scale = (0.42 * a) * (lead_rms / h_rms)
-    crowd_L += h_scale * halo_L
-    crowd_R += h_scale * halo_R
+    # --- 3. Warm Consonant Octave & Micro-Detune Ensemble Pillars (full, musical, sunlit!) ---
+    for vi, st, dms, pan, g, lo, hi in [
+        (2, -0.35, 16.0, -0.70, 0.26, 140, 3800),
+        (1, +0.35, 19.0, +0.70, 0.26, 220, 4400),
+        (3, +0.18, 25.0, -0.45, 0.22, 240, 4200),
+        (0, -0.18, 28.0, +0.45, 0.22, 180, 4000),
+        (2, -12.0, 21.0, -0.50, 0.14,  75, 1100),  # warm resonant bass foundation
+    ]:
+        ps = _bandpass(_pitch_shift(voices[vi % nv], st), sr, lo, hi)
+        sig = place(ps, dms) * choir_swell
+        ang = (pan + 1.0) * (np.pi / 4.0)
+        crowd_L += (g * a) * np.cos(ang) * sig
+        crowd_R += (g * a) * np.sin(ang) * sig
 
-    # --- 5. Asynchronous Dreamy Ghost Voices (floating slightly AHEAD & BEHIND in stereo!) ---
-    # This breaks the "single block of voices" feeling so you literally hear separate minds
-    # whispering ahead of consensus and echoing dreamily across space afterward!
-    GHOSTS = [
-        # (voice_idx, ms_offset, pan, gain, lo, hi, phase_jitter)
-        (1,  -85.0, -0.88, 0.24, 380.0, 3200.0, 0.55),  # soft feminine pre-whisper left
-        (3,  -55.0, +0.86, 0.20, 440.0, 3400.0, 0.55),  # soft ethereal pre-whisper right
-        (2, +105.0, -0.78, 0.26, 150.0, 2600.0, 0.25),  # warm deep shadow trailing left
-        (1, +165.0, +0.82, 0.24, 320.0, 3400.0, 0.35),  # luminous voice drifting right
-        (3, +255.0, -0.92, 0.18, 400.0, 3200.0, 0.48),  # distant floating echo far left
-        (0, +330.0, +0.92, 0.14, 340.0, 2900.0, 0.55),  # distant floating echo far right
-    ]
+    # --- 4. Warm Trailing Ensemble Reflections (+75ms, +145ms — solid voices, grand hall feel) ---
     reverb_feed_L = crowd_L.copy()
     reverb_feed_R = crowd_R.copy()
-    for vi, ms_off, pan, g, lo, hi, pj in GHOSTS:
-        vm, vp, vw, vpad = vstfts[vi % nv]
-        g_sig = _bandpass(_formant_warp_stft(vm, vp, vw, vpad, 1.0, phase_jitter=pj, rng=rng)[:n_core], sr, lo, hi)
-        s = place(g_sig, ms_off) * crowd_duck
+    for vi, ms_off, pan, g, lo, hi in [
+        (1,  +75.0, -0.80, 0.22, 240.0, 3200.0),
+        (3, +115.0, +0.82, 0.20, 260.0, 3400.0),
+        (2, +155.0, -0.72, 0.16, 160.0, 2400.0),
+    ]:
+        s = place(_bandpass(voices[vi % nv], sr, lo, hi), ms_off) * crowd_duck
         ang = (pan + 1.0) * (np.pi / 4.0)
-        gl = (g * a) * np.cos(ang) * s
-        gr = (g * a) * np.sin(ang) * s
-        # Feed ghosts heavily into the shimmer reverb (and gently into direct crowd) so they float like a dream
-        reverb_feed_L += 1.45 * gl
-        reverb_feed_R += 1.45 * gr
-        crowd_L += 0.45 * gl
-        crowd_R += 0.45 * gr
+        reverb_feed_L += (g * a) * np.cos(ang) * s
+        reverb_feed_R += (g * a) * np.sin(ang) * s
 
-    # --- 6. Valhalla-Style Stereo Shimmer Reverb (1.65s velvety hall + +12st octave shimmer!) ---
-    # Feed a blend of the quartet + crowd + asynchronous ghosts into the lush shimmer reverb
+    # --- 5. Warm Golden Stereo Shimmer Reverb (1.25s silky hall + gentle +12st shimmer, 42ms pre-delay) ---
     rev_in_L = 0.35 * dry_L + 0.65 * reverb_feed_L
     rev_in_R = 0.35 * dry_R + 0.65 * reverb_feed_R
-    wet_L, wet_R = _shimmer_reverb(rev_in_L, rev_in_R, sr, rt60=1.65, predelay_ms=38.0, rng=rng)
+    wet_L, wet_R = _shimmer_reverb(rev_in_L, rev_in_R, sr, rt60=1.25, predelay_ms=42.0, rng=rng)
     wet_L = wet_L[:n]
     wet_R = wet_R[:n]
-    # Normalize shimmer reverb nicely against lead so it's lush and enveloping without drowning words
     w_rms = float(np.sqrt(np.mean(wet_L**2 + wet_R**2) * 0.5)) or 1e-6
-    w_scale = (0.62 * a) * (lead_rms / w_rms)
+    w_scale = (0.48 * a) * (lead_rms / w_rms)
 
-    # --- 7. Warm Dreamy Aadd9 Harmonic Manifold Pad ---
+    # --- 6. Warm Dreamy Aadd9 Harmonic Pad ---
     pad_L, pad_R = _make_harmonic_manifold(env, sr, pre_pad, n)
     p_rms = float(np.sqrt(np.mean(pad_L**2 + pad_R**2) * 0.5)) or 1e-6
-    p_scale = (0.28 * a) * (lead_rms / p_rms)
+    p_scale = (0.24 * a) * (lead_rms / p_rms)
 
-    # --- 8. Silky Multi-Voice Micro-Shimmer Flickers (soft, dreamy, never harsh) ---
-    gl_L = np.zeros(n, dtype=np.float32)
-    gl_R = np.zeros(n, dtype=np.float32)
-    hop_g = max(1, int(sr * 0.015))
-    ec = env[::hop_g]
-    peaks: list[int] = []
-    for idx in np.argsort(ec)[::-1]:
-        pos = int(idx) * hop_g
-        if pos < int(sr * 0.15) or pos > n_core - int(sr * 0.16):
-            continue
-        if ec[idx] < 0.36:
-            break
-        if all(abs(pos - p) > int(sr * 0.50) for p in peaks):
-            peaks.append(pos)
-        if len(peaks) >= 4:
-            break
-
-    glen = int(sr * 0.030)
-    gwin = np.hanning(glen).astype(np.float32)
-    for k, p in enumerate(peaks):
-        if p + glen >= n_core:
-            continue
-        for tap_i, (off_ms, amp_t, side) in enumerate([(22, 0.22 * a, -1), (48, 0.17 * a, +1), (78, 0.11 * a, -1)]):
-            vsrc = voices[(k + tap_i + 1) % nv]
-            gr = _bandpass(vsrc[p : p + glen] * gwin, sr, 750.0, 4200.0) if glen >= 64 else vsrc[p : p + glen] * gwin
-            q = pre_pad + p + int(sr * off_ms / 1000.0)
-            if q + glen < n:
-                if (side if k % 2 == 0 else -side) < 0:
-                    gl_L[q : q + glen] += amp_t * gr
-                    gl_R[q : q + glen] += 0.30 * amp_t * gr
-                else:
-                    gl_R[q : q + glen] += amp_t * gr
-                    gl_L[q : q + glen] += 0.30 * amp_t * gr
-
-    # --- Final Mix: Effortless upfront speech wrapped in a vast dreamy shimmering multitude ---
-    clarity = _bandpass(lead, sr, 950.0, 5500.0)
-    L = dry_L + 0.85 * crowd_L + w_scale * wet_L + p_scale * pad_L + gl_L
-    R = dry_R + 0.85 * crowd_R + w_scale * wet_R + p_scale * pad_R + gl_R
-    L[pre_pad : pre_pad + n_core] += 0.58 * clarity
-    R[pre_pad : pre_pad + n_core] += 0.58 * clarity
+    # --- 7. Clean Luminous Center Mix ---
+    clarity = _bandpass(lead, sr, 950.0, 5600.0)
+    L = dry_L + 0.90 * crowd_L + w_scale * wet_L + p_scale * pad_L
+    R = dry_R + 0.90 * crowd_R + w_scale * wet_R + p_scale * pad_R
+    L[pre_pad : pre_pad + n_core] += 0.56 * clarity
+    R[pre_pad : pre_pad + n_core] += 0.56 * clarity
 
     return np.stack([L, R], axis=1).astype(np.float32)
 

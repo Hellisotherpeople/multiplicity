@@ -162,8 +162,19 @@ PLIST_EOF
     echo "Removed LaunchAgent $PLIST"
     ;;
 
+  mute)
+    touch "$BASE/.muted"
+    pkill -f "afplay.*sounds" 2>/dev/null || true
+    echo "Muted Claude sound hook ($BASE/.muted)."
+    ;;
+
+  unmute)
+    rm -f "$BASE/.muted"
+    echo "Unmuted Claude sound hook."
+    ;;
+
   *)
-    echo "Usage: $0 {start|stop|restart|status|test|say <voice> <text>|history|log|install-agent|uninstall-agent}" >&2
+    echo "Usage: $0 {start|stop|restart|status|test|say <voice> <text>|history|log|mute|unmute|install-agent|uninstall-agent}" >&2
     exit 1
     ;;
 esac
