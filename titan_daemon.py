@@ -281,6 +281,48 @@ def _delay_ms(a: np.ndarray, sr: int, ms: float, out_len: int) -> np.ndarray:
     return res
 
 
+def _formant_warp_stft(
+    mag: np.ndarray,
+    phase: np.ndarray,
+    win: np.ndarray,
+    pad: int,
+    formant_ratio: float,
+    hop: int = 256,
+    phase_jitter: float = 0.0,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Warp the spectral envelope (vocal tract size) in STFT space + optional phase diffusion."""
+    nf, n_bins = mag.shape
+    n_fft = (n_bins - 1) * 2
+    bins = np.arange(n_bins, dtype=np.float32)
+    src_bins = np.clip(bins / formant_ratio, 0.0, n_bins - 1.001)
+    i0 = src_bins.astype(np.int32)
+    frac = (src_bins - i0)[None, :]
+    w_mag = (1.0 - frac) * mag[:, i0] + frac * mag[:, i0 + 1]
+
+    if phase_jitter > 0.0 and rng is not None:
+        rand_p = rng.uniform(-np.pi, np.pi, size=phase.shape).astype(np.float32)
+        if phase_jitter >= 0.99:
+            w_phase = rand_p
+        else:
+            z = (1.0 - phase_jitter) * np.exp(1j * phase) + phase_jitter * np.exp(1j * rand_p)
+            w_phase = np.angle(z).astype(np.float32)
+    else:
+        w_phase = phase
+
+    out_S = (w_mag * np.exp(1j * w_phase)).astype(np.complex64)
+    out_len = (nf - 1) * hop + n_fft
+    y = np.zeros(out_len, dtype=np.float32)
+    ws = np.zeros(out_len, dtype=np.float32)
+    inv = np.fft.irfft(out_S, n=n_fft, axis=1).astype(np.float32)
+    for idx in range(nf):
+        p = idx * hop
+        y[p : p + n_fft] += inv[idx] * win
+        ws[p : p + n_fft] += win * win
+    y /= np.maximum(ws, 1e-6)
+    return y[pad : len(y) - pad]
+
+
 def _fft_convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
     n = len(x) + len(h) - 1
     n_fft = 1 << (n - 1).bit_length()
