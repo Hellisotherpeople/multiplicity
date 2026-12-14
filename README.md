@@ -1,4 +1,8 @@
-# claude-titan-os
+<p align="center">
+  <img src="assets/banner.svg" alt="Multiplicity — Local MLX Voice Manifold for Claude Code" width="100%"/>
+</p>
+
+# Multiplicity (`claude-titan-os`)
 
 Dynamic local MLX voice notifications for **Claude Code** on Apple Silicon.
 
@@ -83,7 +87,7 @@ cd claude-titan-os
    ~/.claude/sounds/titan_ctl.sh install-agent
    ```
 
-4. **Install the native macOS Menu Bar toggle** (top-right `waveform` / `speaker.slash` icon):
+4. **Install the native macOS Menu Bar toggle** (bespoke converging-orbits Multiplicity rosette icon in your top-right menu bar):
    ```bash
    ./menubar/install_menubar.sh
    ```

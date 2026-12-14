@@ -75,18 +75,69 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         pollDaemonHealth()
     }
 
+    /// Draw our bespoke Multiplicity geometric rosette (3 interwoven orbital ellipses converging
+    /// on a radiant Origin dot) as a crisp Retina template image — completely distinct from
+    /// macOS's native Sound/Speaker icons.
+    private func makeMenuBarIcon(muted: Bool) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let cx = rect.midX
+            let cy = rect.midY
+
+            ctx.saveGState()
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+
+            let color = NSColor.black.withAlphaComponent(muted ? 0.45 : 1.0)
+            color.setStroke()
+            color.setFill()
+
+            // Three interwoven 60°-rotated manifold orbits converging through Origin
+            let rx: CGFloat = 7.3
+            let ry: CGFloat = 2.85
+            for deg in [0.0, 60.0, 120.0] {
+                ctx.saveGState()
+                ctx.translateBy(x: cx, y: cy)
+                ctx.rotate(by: CGFloat(deg * .pi / 180.0))
+                let orbit = CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2)
+                ctx.setLineWidth(muted ? 1.05 : 1.25)
+                ctx.strokeEllipse(in: orbit)
+                ctx.restoreGState()
+            }
+
+            // Central Origin core: solid bright dot when Active, hollow ring when Muted
+            let coreR: CGFloat = 2.2
+            let coreRect = CGRect(x: cx - coreR, y: cy - coreR, width: coreR * 2, height: coreR * 2)
+            if muted {
+                ctx.setLineWidth(1.1)
+                ctx.strokeEllipse(in: coreRect)
+            } else {
+                ctx.fillEllipse(in: coreRect)
+            }
+
+            // Crisp diagonal slash across the rosette when Muted (still unmistakably Multiplicity, never a speaker!)
+            if muted {
+                NSColor.black.setStroke()
+                ctx.setLineWidth(1.65)
+                ctx.setLineCap(.round)
+                ctx.move(to: CGPoint(x: 2.4, y: 15.6))
+                ctx.addLine(to: CGPoint(x: 15.6, y: 2.4))
+                ctx.strokePath()
+            }
+
+            ctx.restoreGState()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     private func refreshIconAndLabels() {
         let muted = isMuted
         if let button = statusItem.button {
-            let symbolName = muted ? "speaker.slash" : "waveform"
-            let desc = muted ? "Multiplicity Muted" : "Multiplicity Active"
-            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc) {
-                img.isTemplate = true
-                button.image = img
-                button.title = ""
-            } else {
-                button.title = muted ? "M✕" : "M◉"
-            }
+            button.image = makeMenuBarIcon(muted: muted)
+            button.title = ""
             button.toolTip = muted
                 ? "Multiplicity: Muted (click to enable)"
                 : "Multiplicity: Active (click to mute)"

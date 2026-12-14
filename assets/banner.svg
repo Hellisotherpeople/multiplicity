@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="Multiplicity — Local MLX Voice Manifold for Claude Code">
+  <defs>
+    <linearGradient id="bannerBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0E18"/>
+      <stop offset="55%" stop-color="#111629"/>
+      <stop offset="100%" stop-color="#080A12"/>
+    </linearGradient>
+    <radialGradient id="emblemHalo" cx="22%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#E8B35A" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#6FA8F7" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#080A12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE8B8"/>
+      <stop offset="50%" stop-color="#E8B35A"/>
+      <stop offset="100%" stop-color="#B97B2E"/>
+    </linearGradient>
+    <linearGradient id="indigoArc" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B8E3FF"/>
+      <stop offset="50%" stop-color="#6FA8F7"/>
+      <stop offset="100%" stop-color="#5D62D6"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFF8E8"/>
+      <stop offset="65%" stop-color="#F5DFB0"/>
+      <stop offset="100%" stop-color="#B8D8FF"/>
+    </linearGradient>
+    <filter id="glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="340" rx="28" fill="url(#bannerBg)"/>
+  <rect width="1200" height="340" rx="28" fill="url(#emblemHalo)"/>
+  <rect x="1.5" y="1.5" width="1197" height="337" rx="27" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+
+  <!-- Subtle background probability wave lines collapsing from right into the emblem -->
+  <g fill="none" stroke-opacity="0.14" stroke-width="1.2">
+    <path d="M 380 170 C 560 95, 860 65, 1140 85" stroke="#6FA8F7"/>
+    <path d="M 380 170 C 560 125, 860 115, 1140 125" stroke="#E8B35A"/>
+    <path d="M 380 170 C 560 215, 860 225, 1140 215" stroke="#E8B35A"/>
+    <path d="M 380 170 C 560 245, 860 275, 1140 255" stroke="#6FA8F7"/>
+  </g>
+
+  <!-- Emblem centered at (220, 170) -->
+  <g transform="translate(220, 170)">
+    <circle cx="0" cy="0" r="118" fill="none" stroke="#8CA6D9" stroke-opacity="0.15" stroke-width="1.2" stroke-dasharray="3 8"/>
+    <g fill="none" stroke-linecap="round" filter="url(#glow)">
+      <ellipse cx="0" cy="0" rx="106" ry="39" transform="rotate(0)"   stroke="url(#goldArc)"   stroke-width="5.2" opacity="0.92"/>
+      <ellipse cx="0" cy="0" rx="106" ry="39" transform="rotate(60)"  stroke="url(#indigoArc)" stroke-width="5.2" opacity="0.90"/>
+      <ellipse cx="0" cy="0" rx="106" ry="39" transform="rotate(120)" stroke="url(#goldArc)"   stroke-width="5.2" opacity="0.88"/>
+      <ellipse cx="0" cy="0" rx="79"  ry="28" transform="rotate(30)"  stroke="url(#indigoArc)" stroke-width="3.0" opacity="0.72"/>
+      <ellipse cx="0" cy="0" rx="79"  ry="28" transform="rotate(90)"  stroke="url(#goldArc)"   stroke-width="3.0" opacity="0.72"/>
+      <ellipse cx="0" cy="0" rx="79"  ry="28" transform="rotate(150)" stroke="url(#indigoArc)" stroke-width="3.0" opacity="0.72"/>
+    </g>
+    <circle cx="106" cy="0"     r="4.5" fill="#FDE8B8"/>
+    <circle cx="-106" cy="0"    r="4.5" fill="#FDE8B8"/>
+    <circle cx="53"  cy="91.8"  r="4.5" fill="#B8E3FF"/>
+    <circle cx="-53" cy="-91.8" r="4.5" fill="#B8E3FF"/>
+    <circle cx="-53" cy="91.8"  r="4.5" fill="#E8B35A"/>
+    <circle cx="53"  cy="-91.8" r="4.5" fill="#E8B35A"/>
+    <circle cx="0" cy="0" r="22" fill="#0B0F1A" stroke="url(#goldArc)" stroke-width="2.8"/>
+    <circle cx="0" cy="0" r="11.5" fill="#FFF7DF" filter="url(#glow)"/>
+  </g>
+
+  <!-- Wordmark & subtitle -->
+  <text x="405" y="156"
+        font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', sans-serif"
+        font-size="68" font-weight="600" letter-spacing="11" fill="url(#titleGrad)">
+    MULTIPLICITY
+  </text>
+  <text x="409" y="204"
+        font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', sans-serif"
+        font-size="19" font-weight="400" letter-spacing="4.2" fill="#A9B8D8">
+    LOCAL MLX VOICE MANIFOLD FOR CLAUDE CODE
+  </text>
+
+  <!-- Clean capability pills -->
+  <g font-family="'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#D7E2F7">
+    <rect x="408" y="232" width="160" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="488" y="250" text-anchor="middle">Qwen3.5 · min-p</text>
+
+    <rect x="582" y="232" width="178" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="671" y="250" text-anchor="middle">72-Voice Manifold</text>
+
+    <rect x="774" y="232" width="166" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="857" y="250" text-anchor="middle">Liquid Mosaic DSP</text>
+
+    <rect x="954" y="232" width="144" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="1026" y="250" text-anchor="middle">Apple Silicon</text>
+  </g>
+</svg>

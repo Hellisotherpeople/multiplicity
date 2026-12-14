@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Multiplicity Logo">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#171B2E"/>
+      <stop offset="60%" stop-color="#0D101C"/>
+      <stop offset="100%" stop-color="#070911"/>
+    </radialGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFF7DF" stop-opacity="0.95"/>
+      <stop offset="35%" stop-color="#F5C97B" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#F5C97B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE8B8"/>
+      <stop offset="50%" stop-color="#E8B35A"/>
+      <stop offset="100%" stop-color="#B97B2E"/>
+    </linearGradient>
+    <linearGradient id="indigoArc" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B8E3FF"/>
+      <stop offset="50%" stop-color="#6FA8F7"/>
+      <stop offset="100%" stop-color="#5D62D6"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Obsidian squircle emblem -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="18" y="18" width="476" height="476" rx="110" fill="none" stroke="url(#borderGrad)" stroke-width="3"/>
+
+  <!-- Subtle outer manifold reference ring -->
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#8CA6D9" stroke-opacity="0.12" stroke-width="1.5" stroke-dasharray="4 10"/>
+
+  <!-- Soft ambient origin glow -->
+  <circle cx="256" cy="256" r="120" fill="url(#coreGlow)"/>
+
+  <!-- 6 interwoven harmonic trajectories (3 warm gold + 3 luminous indigo/cyan) converging through Origin -->
+  <g fill="none" stroke-linecap="round" filter="url(#softGlow)">
+    <!-- Pair 1: 0 deg & 90 deg -->
+    <ellipse cx="256" cy="256" rx="168" ry="62" transform="rotate(0 256 256)" stroke="url(#goldArc)" stroke-width="7.5" opacity="0.92"/>
+    <ellipse cx="256" cy="256" rx="168" ry="62" transform="rotate(60 256 256)" stroke="url(#indigoArc)" stroke-width="7.5" opacity="0.90"/>
+    <ellipse cx="256" cy="256" rx="168" ry="62" transform="rotate(120 256 256)" stroke="url(#goldArc)" stroke-width="7.5" opacity="0.88"/>
+
+    <!-- Inner counter-rotated manifold harmonics -->
+    <ellipse cx="256" cy="256" rx="126" ry="44" transform="rotate(30 256 256)" stroke="url(#indigoArc)" stroke-width="4.5" opacity="0.72"/>
+    <ellipse cx="256" cy="256" rx="126" ry="44" transform="rotate(90 256 256)" stroke="url(#goldArc)" stroke-width="4.5" opacity="0.72"/>
+    <ellipse cx="256" cy="256" rx="126" ry="44" transform="rotate(150 256 256)" stroke="url(#indigoArc)" stroke-width="4.5" opacity="0.72"/>
+  </g>
+
+  <!-- 6 outer satellite voice nodes on the manifold perimeter -->
+  <g>
+    <circle cx="424" cy="256" r="7" fill="#FDE8B8"/>
+    <circle cx="88"  cy="256" r="7" fill="#FDE8B8"/>
+    <circle cx="340" cy="401.5" r="7" fill="#B8E3FF"/>
+    <circle cx="172" cy="110.5" r="7" fill="#B8E3FF"/>
+    <circle cx="172" cy="401.5" r="7" fill="#E8B35A"/>
+    <circle cx="340" cy="110.5" r="7" fill="#E8B35A"/>
+  </g>
+
+  <!-- Radiant central Origin core -->
+  <circle cx="256" cy="256" r="34" fill="#0C101C" stroke="url(#goldArc)" stroke-width="4"/>
+  <circle cx="256" cy="256" r="18" fill="#FFF7DF" filter="url(#softGlow)"/>
+</svg>
