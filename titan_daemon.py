@@ -515,6 +515,12 @@ def render_multiplicity_audio(
     n_segs = max(1, len(cuts) - 1)
     # Silky 180ms liquid morph crossfade (gentle, velvety, non-jarring)
     xfade = int(sr * 0.180)
+    # `voices` is strictly interleaved by gender [G0, G1, G0, G1, ...], so alternating
+    # even/odd index pools across consecutive segments guarantees strict 50-50 heard parity!
+    even_pool = list(range(0, nv, 2))
+    odd_pool = list(range(1, nv, 2))
+    even_bag: list[int] = []
+    odd_bag: list[int] = []
     last_vi = -1
 
     for seg_i in range(n_segs):
@@ -537,8 +543,18 @@ def render_multiplicity_audio(
             fo = min(xfade, seg_len // 2)
             win[-fo:] = 0.5 + 0.5 * np.cos(np.pi * np.linspace(0.0, 1.0, fo, dtype=np.float32))
 
-        cand = [i for i in range(nv) if i != last_vi] or [0]
-        vi = int(rng.choice(cand))
+        if odd_pool and (seg_i % 2 == 1):
+            if not odd_bag:
+                odd_bag = odd_pool[:]
+                rng.shuffle(odd_bag)
+            vi = odd_bag.pop(0)
+        else:
+            if not even_bag:
+                even_bag = even_pool[:]
+                rng.shuffle(even_bag)
+            vi = even_bag.pop(0)
+        if vi == last_vi and nv > 1:
+            vi = (vi + 1) % nv
         last_vi = vi
 
         chunk = voices[vi][s_a:s_b].copy()
@@ -660,8 +676,14 @@ def clean_spoken_line(raw: str) -> str:
 # Continuous Speaker-Embedding Manifold Sampler (64+ global human voices)
 # =============================================================================
 
+FEM_REGISTERS = {"alto", "mezzo", "soprano"}
+MALE_REGISTERS = {"bass", "baritone", "tenor"}
+FEM_KNOWN_NAMES = {"ion", "monarch", "northstar", "tone"}
+MALE_KNOWN_NAMES = {"bt", "legion", "ronin", "scorch"}
+
+
 class SpeakerManifold:
-    """Samples continuous never-repeated speaker embeddings on the human voice hypersphere."""
+    """Samples continuous never-repeated speaker embeddings with guaranteed 50-50 gender parity."""
 
     def __init__(self, bank_path: Path):
         self.embeddings: np.ndarray | None = None
@@ -669,8 +691,11 @@ class SpeakerManifold:
         self.registers: list[str] = []
         self.sources: list[str] = []
         self.mean_norm: float = 17.7
-        self.by_register: dict[str, list[int]] = {}
+        self.female_idx: list[int] = []
+        self.male_idx: list[int] = []
+        self.by_gender_reg: dict[str, dict[str, list[int]]] = {"F": {}, "M": {}}
         self.rng = np.random.default_rng()
+        self._start_gender: str = "F" if self.rng.random() < 0.5 else "M"
 
         if bank_path.exists():
             data = np.load(str(bank_path), allow_pickle=False)
@@ -679,60 +704,91 @@ class SpeakerManifold:
             self.registers = [str(x) for x in data["registers"]]
             self.sources = [str(x) for x in data["sources"]]
             self.mean_norm = float(data["mean_norm"])
-            for idx, reg in enumerate(self.registers):
-                self.by_register.setdefault(reg, []).append(idx)
+            for idx, (name, reg) in enumerate(zip(self.names, self.registers)):
+                lname = name.lower()
+                if reg in FEM_REGISTERS or lname in FEM_KNOWN_NAMES:
+                    self.female_idx.append(idx)
+                    self.by_gender_reg["F"].setdefault(reg, []).append(idx)
+                elif reg in MALE_REGISTERS or lname in MALE_KNOWN_NAMES:
+                    self.male_idx.append(idx)
+                    self.by_gender_reg["M"].setdefault(reg, []).append(idx)
+                else:
+                    # Fallback balanced assignment for any unrecognized custom voice
+                    if len(self.female_idx) <= len(self.male_idx):
+                        self.female_idx.append(idx)
+                        self.by_gender_reg["F"].setdefault(reg, []).append(idx)
+                    else:
+                        self.male_idx.append(idx)
+                        self.by_gender_reg["M"].setdefault(reg, []).append(idx)
 
     @property
     def size(self) -> int:
         return 0 if self.embeddings is None else len(self.embeddings)
 
+    def _sample_one_from_gender(self, gender: str, used: set[int], reg_hint: str | None) -> tuple[str, np.ndarray]:
+        assert self.embeddings is not None
+        g_pool = self.female_idx if gender == "F" else self.male_idx
+        if not g_pool:
+            g_pool = list(range(self.size))
+
+        reg_map = self.by_gender_reg.get(gender, {})
+        cand = [i for i in (reg_map.get(reg_hint, []) if reg_hint else g_pool) if i not in used]
+        if not cand:
+            cand = [i for i in g_pool if i not in used] or g_pool
+        i1 = int(self.rng.choice(cand))
+        used.add(i1)
+
+        # Interpolate strictly within the same gender pool so each voice preserves clear gender timbre
+        others = [i for i in g_pool if i != i1]
+        if len(others) >= 2:
+            i2, i3 = [int(x) for x in self.rng.choice(others, size=2, replace=False)]
+            w = self.rng.dirichlet([2.8, 0.75, 0.25]).astype(np.float32)
+            vec = w[0] * self.embeddings[i1] + w[1] * self.embeddings[i2] + w[2] * self.embeddings[i3]
+            label = f"{gender}:{self.names[i1]}~{self.names[i2]}"
+        elif len(others) == 1:
+            i2 = others[0]
+            w = self.rng.dirichlet([3.0, 0.8]).astype(np.float32)
+            vec = w[0] * self.embeddings[i1] + w[1] * self.embeddings[i2]
+            label = f"{gender}:{self.names[i1]}~{self.names[i2]}"
+        else:
+            vec = self.embeddings[i1].copy()
+            label = f"{gender}:{self.names[i1]}"
+
+        noise = self.rng.standard_normal(vec.shape).astype(np.float32)
+        noise /= float(np.linalg.norm(noise)) + 1e-6
+        vec = vec + (0.035 * self.mean_norm) * noise
+        norm = float(np.linalg.norm(vec)) or 1.0
+        vec = (vec * (self.mean_norm / norm)).astype(np.float32)
+        return label, vec
+
     def sample_diverse(self, count: int) -> list[tuple[str, np.ndarray]]:
-        """Sample `count` maximally contrasting continuous Dirichlet mixtures across global registers."""
-        if self.embeddings is None or self.size == 0:
+        """Sample `count` continuous manifold voices with strict 50-50 gender alternation [F, M, F, M, ...]."""
+        if self.embeddings is None or self.size == 0 or count <= 0:
             return []
 
-        # Rotate across vocal registers (bass, alto, tenor, soprano, baritone, mezzo) for rich natural contrast
-        reg_order = [r for r in ("baritone", "alto", "bass", "soprano", "tenor", "mezzo", "core") if r in self.by_register]
-        self.rng.shuffle(reg_order)
+        first_g = self._start_gender
+        second_g = "M" if first_g == "F" else "F"
+        # Flip starting gender every turn so even single-voice (quick) turns stay strictly 50-50
+        self._start_gender = second_g
 
+        f_regs = list(self.by_gender_reg["F"].keys())
+        m_regs = list(self.by_gender_reg["M"].keys())
+        self.rng.shuffle(f_regs)
+        self.rng.shuffle(m_regs)
+
+        used: set[int] = set()
+        f_k = 0
+        m_k = 0
         sampled: list[tuple[str, np.ndarray]] = []
-        used_primaries: set[int] = set()
-
         for k in range(count):
-            reg = reg_order[k % len(reg_order)] if reg_order else None
-            pool = [i for i in (self.by_register.get(reg, []) if reg else range(self.size)) if i not in used_primaries]
-            if not pool:
-                pool = [i for i in range(self.size) if i not in used_primaries] or list(range(self.size))
-            i1 = int(self.rng.choice(pool))
-            used_primaries.add(i1)
-
-            # Pick 1-2 secondary global anchors to interpolate continuously on the hypersphere
-            others = [i for i in range(self.size) if i != i1]
-            if len(others) >= 2:
-                i2, i3 = [int(x) for x in self.rng.choice(others, size=2, replace=False)]
-                # Asymmetric Dirichlet keeps each sampled voice vivid & distinct while exploring continuous space
-                w = self.rng.dirichlet([2.8, 0.75, 0.25]).astype(np.float32)
-                vec = w[0] * self.embeddings[i1] + w[1] * self.embeddings[i2] + w[2] * self.embeddings[i3]
-                label = f"{self.names[i1]}~{self.names[i2]}"
-            elif len(others) == 1:
-                i2 = others[0]
-                w = self.rng.dirichlet([3.0, 0.8]).astype(np.float32)
-                vec = w[0] * self.embeddings[i1] + w[1] * self.embeddings[i2]
-                label = f"{self.names[i1]}~{self.names[i2]}"
+            g = first_g if (k % 2 == 0) else second_g
+            if g == "F":
+                rh = f_regs[f_k % len(f_regs)] if f_regs else None
+                f_k += 1
             else:
-                vec = self.embeddings[i1].copy()
-                label = self.names[i1]
-
-            # Subtle spherical perturbation so literally no two turns ever share an identical voice vector
-            noise = self.rng.standard_normal(vec.shape).astype(np.float32)
-            noise /= float(np.linalg.norm(noise)) + 1e-6
-            vec = vec + (0.035 * self.mean_norm) * noise
-
-            # Project cleanly back onto the exact speaker manifold norm
-            norm = float(np.linalg.norm(vec)) or 1.0
-            vec = (vec * (self.mean_norm / norm)).astype(np.float32)
-            sampled.append((label, vec))
-
+                rh = m_regs[m_k % len(m_regs)] if m_regs else None
+                m_k += 1
+            sampled.append(self._sample_one_from_gender(g, used, rh))
         return sampled
 
 
@@ -1131,6 +1187,10 @@ def make_handler(engine: TitanEngine):
                     "llm": engine.llm_repo,
                     "tts": engine.tts_repo,
                     "manifold_voices": engine.manifold.size,
+                    "manifold_split": {
+                        "female": len(engine.manifold.female_idx),
+                        "male": len(engine.manifold.male_idx),
+                    },
                     "multiplicity": engine.multiplicity,
                     "multiplicity_mode": engine.multiplicity_mode,
                     "blend_voices": engine.blend_voices,
