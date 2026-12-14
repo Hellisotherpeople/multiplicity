@@ -62,7 +62,8 @@ DEFAULT_TEMP = float(os.environ.get("TITAN_LLM_TEMP", "0.95"))
 DEFAULT_MIN_P = float(os.environ.get("TITAN_LLM_MIN_P", "0.08"))
 DEFAULT_VOICE = os.environ.get("TITAN_VOICE", "auto").strip().lower()
 DEFAULT_MULTIPLICITY = float(os.environ.get("TITAN_MULTIPLICITY", "1.0"))
-DEFAULT_BLEND_VOICES = int(os.environ.get("TITAN_BLEND_VOICES", "3"))
+DEFAULT_MULTIPLICITY_MODE = os.environ.get("TITAN_MULTIPLICITY_MODE", "mosaic").strip().lower()
+DEFAULT_BLEND_VOICES = int(os.environ.get("TITAN_BLEND_VOICES", "4"))
 DEFAULT_CALLSIGN = os.environ.get("TITAN_CALLSIGN", "Origin").strip()
 MAX_GENERATED_FILES = 50
 
@@ -596,12 +597,187 @@ def apply_large_multiplicity(
     return np.stack([L, R], axis=1).astype(np.float32)
 
 
+def _find_word_boundaries(x: np.ndarray, sr: int, min_seg: float = 0.28, max_seg: float = 0.62) -> list[int]:
+    """Find quiet energy valleys between words/beats for liquid, click-free voice handoffs."""
+    hop = max(1, int(sr * 0.01))
+    nf = len(x) // hop
+    if nf < 10:
+        return [0, len(x)]
+    env = np.abs(x[: nf * hop].reshape(nf, hop)).mean(axis=1)
+    env = np.convolve(env, np.ones(3, dtype=np.float32) / 3.0, mode="same")
+    env /= env.max() + 1e-6
+
+    cuts = [0]
+    cur = 0
+    min_f = int(min_seg / 0.01)
+    max_f = int(max_seg / 0.01)
+    tail_guard = int(0.20 / 0.01)
+    while cur + min_f < nf - tail_guard:
+        lo = cur + min_f
+        hi = min(nf - int(0.14 / 0.01), cur + max_f)
+        if hi <= lo:
+            break
+        best = lo + int(np.argmin(env[lo:hi]))
+        cuts.append(best * hop)
+        cur = best
+    cuts.append(len(x))
+    return cuts
+
+
+def apply_voice_mosaic(
+    lead: np.ndarray,
+    sr: int,
+    amount: float = 1.0,
+    extra_voices: list[np.ndarray] | None = None,
+) -> np.ndarray:
+    """Elegant Latent-Space Word-by-Word Voice Mosaic.
+
+    Instead of stacking all voices simultaneously into one thick blend, preserves one
+    unbroken natural prosody timeline (via DTW alignment) while smoothly handing off
+    each word/beat to a different crystal-clear voice sampled from a vast latent space
+    (real contrasting vocal tracts + subtle continuous formant & pitch coordinates),
+    stepping gracefully across stereo space and converging softly on the closing word.
+    """
+    n_core = len(lead)
+    if amount <= 0.0 or n_core < int(sr * 0.25):
+        return lead
+
+    a = float(np.clip(amount, 0.0, 1.8))
+    tail_pad = int(sr * 1.15)
+    n = n_core + tail_pad
+    rng = np.random.default_rng(int(time.time() * 1000) % 2_000_000)
+
+    ref_mag, _, _, _ = _stft_mag_phase(lead)
+    lead_rms = float(np.sqrt(np.mean(lead**2))) or 0.1
+
+    # DTW-lock all real voices syllable-for-syllable onto lead's exact continuous prosody
+    voices: list[np.ndarray] = [lead]
+    for raw_v in (extra_voices or []):
+        if len(raw_v) < int(sr * 0.25):
+            continue
+        w = _warp_voice_to_ref(_trim_sil(raw_v, sr), ref_mag, sr)
+        if len(w) > n_core:
+            w = w[:n_core]
+        elif len(w) < n_core:
+            w = np.pad(w, (0, n_core - len(w)))
+        w_rms = float(np.sqrt(np.mean(w**2))) or 1e-6
+        voices.append((w * (lead_rms / w_rms)).astype(np.float32))
+
+    nv = len(voices)
+    cuts = _find_word_boundaries(lead, sr, min_seg=0.28, max_seg=0.62)
+
+    dry_L = np.zeros(n, dtype=np.float32)
+    dry_R = np.zeros(n, dtype=np.float32)
+    rev_L = np.zeros(n, dtype=np.float32)
+    rev_R = np.zeros(n, dtype=np.float32)
+
+    xfade = int(sr * 0.052)  # silky 52ms raised-cosine crossfade between voices
+    last_vi = -1
+    # Graceful stereo positions across a wide serene space (never extreme hard-panned)
+    pan_arc = [-0.52, +0.48, -0.22, +0.26, -0.58, +0.54, 0.0]
+    # Natural, dignified latent-space pitch/formant offsets (always pleasant, never cartoon)
+    latent_palette = [
+        (-2.2, 0.89),  # deep velvet baritone
+        (-1.0, 0.94),  # warm low mid
+        ( 0.0, 1.00),  # pure reference timbre
+        ( 0.0, 0.92),  # darker vocal tract
+        ( 0.0, 1.09),  # brighter vocal tract
+        (+1.4, 1.05),  # warm alto
+        (+2.4, 1.12),  # luminous high timbre
+    ]
+
+    for seg_i in range(len(cuts) - 1):
+        a0, b0 = cuts[seg_i], cuts[seg_i + 1]
+        is_final = seg_i == len(cuts) - 2
+        s_a = max(0, a0 - xfade // 2)
+        s_b = min(n_core, b0 + xfade // 2)
+        seg_len = s_b - s_a
+        if seg_len < 32:
+            continue
+
+        win = np.ones(seg_len, dtype=np.float32)
+        if seg_i > 0:
+            fi = min(xfade, seg_len // 2)
+            win[:fi] = 0.5 - 0.5 * np.cos(np.pi * np.linspace(0.0, 1.0, fi, dtype=np.float32))
+        if not is_final:
+            fo = min(xfade, seg_len // 2)
+            win[-fo:] = 0.5 + 0.5 * np.cos(np.pi * np.linspace(0.0, 1.0, fo, dtype=np.float32))
+
+        cand = [i for i in range(nv) if i != last_vi] or [0]
+        vi = int(rng.choice(cand))
+        last_vi = vi
+
+        chunk = voices[vi][s_a:s_b].copy()
+        if not is_final and seg_len > 1536:
+            p_st, f_rat = latent_palette[int(rng.integers(0, len(latent_palette)))]
+            # Subtle continuous jitter around the sampled latent point
+            f_rat = float(np.clip(f_rat + rng.uniform(-0.03, 0.03), 0.86, 1.16))
+            if abs(p_st) > 0.2:
+                chunk = _pitch_shift(chunk, p_st)[:seg_len]
+                if len(chunk) < seg_len:
+                    chunk = np.pad(chunk, (0, seg_len - len(chunk)))
+            vm, vp, vw, vpad = _stft_mag_phase(chunk)
+            chunk = _formant_warp_stft(vm, vp, vw, vpad, f_rat, phase_jitter=0.0)
+            if len(chunk) >= seg_len:
+                chunk = chunk[:seg_len]
+            else:
+                chunk = np.pad(chunk, (0, seg_len - len(chunk)))
+
+        # Match local RMS smoothly to lead so handoffs have zero volume jumps
+        c_rms = float(np.sqrt(np.mean(chunk**2))) or 1e-6
+        l_rms = float(np.sqrt(np.mean(lead[s_a:s_b] ** 2))) or 1e-6
+        chunk = chunk * np.clip(l_rms / c_rms, 0.65, 1.50) * win
+
+        pan = 0.0 if is_final else float(np.clip(pan_arc[seg_i % len(pan_arc)] + rng.uniform(-0.07, 0.07), -0.68, 0.68))
+        ang = (pan + 1.0) * (np.pi / 4.0)
+        dry_L[s_a:s_b] += np.cos(ang) * chunk
+        dry_R[s_a:s_b] += np.sin(ang) * chunk
+
+        # On the final beat ("Origin."), 2 contrasting voices gracefully join in soft wide unison
+        if is_final and nv >= 2:
+            for offset_k, opan in [(1, -0.58), (2, +0.58)]:
+                ov = (vi + offset_k) % nv
+                if ov == vi:
+                    continue
+                oc = voices[ov][s_a:s_b] * win * (0.40 * a)
+                oang = (opan + 1.0) * (np.pi / 4.0)
+                dry_L[s_a:s_b] += np.cos(oang) * oc
+                dry_R[s_a:s_b] += np.sin(oang) * oc
+                rev_L[s_a:s_b] += 1.35 * np.cos(oang) * oc
+                rev_R[s_a:s_b] += 1.35 * np.sin(oang) * oc
+
+        # Each voice leaves a gentle luminous stereo bloom as it hands off to the next mind
+        opp_ang = (-pan + 1.0) * (np.pi / 4.0)
+        rev_L[s_a:s_b] += 0.68 * np.cos(ang) * chunk + 0.32 * np.cos(opp_ang) * chunk
+        rev_R[s_a:s_b] += 0.68 * np.sin(ang) * chunk + 0.32 * np.sin(opp_ang) * chunk
+
+    # Silky, warm golden shimmer reverb (1.15s RT60, 42ms pre-delay so every single word stays crystal-clear)
+    wet_L, wet_R = _shimmer_reverb(rev_L, rev_R, sr, rt60=1.15, predelay_ms=42.0, rng=rng)
+    wet_L = wet_L[:n]
+    wet_R = wet_R[:n]
+    w_rms = float(np.sqrt(np.mean(wet_L**2 + wet_R**2) * 0.5)) or 1e-6
+    w_scale = (0.34 * a) * (lead_rms / w_rms)
+
+    # Whisper-soft serene Aadd9 pad giving the mosaic a calm, vast dreamy space
+    win_e = max(1, int(sr * 0.04))
+    env = np.convolve(np.abs(lead), np.ones(win_e, dtype=np.float32) / win_e, mode="same")
+    env /= env.max() + 1e-6
+    pad_L, pad_R = _make_harmonic_manifold(env, sr, 0, n)
+    p_rms = float(np.sqrt(np.mean(pad_L**2 + pad_R**2) * 0.5)) or 1e-6
+    p_scale = (0.15 * a) * (lead_rms / p_rms)
+
+    L = dry_L + w_scale * wet_L + p_scale * pad_L
+    R = dry_R + w_scale * wet_R + p_scale * pad_R
+    return np.stack([L, R], axis=1).astype(np.float32)
+
+
 def postprocess(
     seg: np.ndarray,
     sr: int,
     target_rms: float = 0.15,
     radio_polish: bool = True,
     multiplicity: float = 0.0,
+    multiplicity_mode: str = "mosaic",
     extra_voices: list[np.ndarray] | None = None,
 ) -> tuple[np.ndarray, int]:
     seg = np.asarray(seg, dtype=np.float32).reshape(-1)
@@ -616,11 +792,13 @@ def postprocess(
 
     seg = _trim_sil(seg, sr, lead_s=0.025, tail_s=0.05)
 
-    out: np.ndarray = (
-        apply_large_multiplicity(seg, sr, amount=multiplicity, extra_voices=extra_voices)
-        if multiplicity > 0.0
-        else seg
-    )
+    if multiplicity > 0.0:
+        if multiplicity_mode == "choir":
+            out: np.ndarray = apply_large_multiplicity(seg, sr, amount=multiplicity, extra_voices=extra_voices)
+        else:
+            out = apply_voice_mosaic(seg, sr, amount=multiplicity, extra_voices=extra_voices)
+    else:
+        out = seg
 
     rms = float(np.sqrt(np.mean(out**2))) or 1e-6
     gain = min(target_rms / rms, 0.91 / (float(np.abs(out).max()) or 1e-6))
@@ -671,6 +849,7 @@ class TitanEngine:
         min_p: float = DEFAULT_MIN_P,
         default_voice: str = DEFAULT_VOICE,
         multiplicity: float = DEFAULT_MULTIPLICITY,
+        multiplicity_mode: str = DEFAULT_MULTIPLICITY_MODE,
         blend_voices: int = DEFAULT_BLEND_VOICES,
         callsign: str = DEFAULT_CALLSIGN,
     ):
@@ -681,6 +860,7 @@ class TitanEngine:
         self.min_p = min_p
         self.default_voice = default_voice
         self.multiplicity = multiplicity
+        self.multiplicity_mode = multiplicity_mode
         self.blend_voices = max(0, int(blend_voices))
         self.callsign = callsign
         self.gpu_lock = threading.Lock()
@@ -856,9 +1036,11 @@ class TitanEngine:
         out_path: Path,
         temperature: float = 0.60,
         multiplicity: float | None = None,
+        multiplicity_mode: str | None = None,
         blend_count: int | None = None,
     ) -> tuple[float, float, list[str]]:
         mult = self.multiplicity if multiplicity is None else float(multiplicity)
+        mode = (self.multiplicity_mode if multiplicity_mode is None else str(multiplicity_mode)).strip().lower()
         n_extra = self.blend_voices if blend_count is None else max(0, int(blend_count))
         if mult <= 0.0:
             n_extra = 0
@@ -883,6 +1065,7 @@ class TitanEngine:
             sr,
             radio_polish=self.radio_polish,
             multiplicity=mult,
+            multiplicity_mode=mode,
             extra_voices=extra_raws,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -923,6 +1106,7 @@ class TitanEngine:
             titan,
             out_path,
             multiplicity=payload.get("multiplicity"),
+            multiplicity_mode=payload.get("mode"),
             blend_count=payload.get("blend_voices"),
         )
         self.prune_generated()
@@ -963,6 +1147,7 @@ class TitanEngine:
             out_path,
             temperature=float(payload.get("temp", 0.60)),
             multiplicity=payload.get("multiplicity"),
+            multiplicity_mode=payload.get("mode"),
             blend_count=payload.get("blend_voices"),
         )
         if not save_name:
@@ -1004,6 +1189,7 @@ def make_handler(engine: TitanEngine):
                     "tts": engine.tts_repo,
                     "voice": engine.default_voice,
                     "multiplicity": engine.multiplicity,
+                    "multiplicity_mode": engine.multiplicity_mode,
                     "blend_voices": engine.blend_voices,
                     "callsign": engine.callsign,
                     "sampling": {"temp": engine.temp, "min_p": engine.min_p, "top_p": 1.0},
@@ -1040,8 +1226,9 @@ def main() -> int:
     p.add_argument("--llm-model", default=DEFAULT_LLM)
     p.add_argument("--tts-model", default=DEFAULT_TTS)
     p.add_argument("--voice", default=DEFAULT_VOICE, help="Pin a lead voice (e.g. ronin) or 'auto' to rotate")
-    p.add_argument("--multiplicity", type=float, default=DEFAULT_MULTIPLICITY, help="20-voice stereo crowd intensity (0.0=off, 1.0=default)")
-    p.add_argument("--blend-voices", type=int, default=DEFAULT_BLEND_VOICES, help="Extra real DTW-locked voices blended across the full utterance (default: 3)")
+    p.add_argument("--multiplicity", type=float, default=DEFAULT_MULTIPLICITY, help="Multiplicity intensity (0.0=off, 1.0=default)")
+    p.add_argument("--mode", default=DEFAULT_MULTIPLICITY_MODE, choices=("mosaic", "choir"), help="Multiplicity style: mosaic (word-by-word latent voice swapping) or choir (layered unison)")
+    p.add_argument("--blend-voices", type=int, default=DEFAULT_BLEND_VOICES, help="Extra real DTW-locked voices sampled in the pool (default: 4)")
     p.add_argument("--callsign", default=DEFAULT_CALLSIGN, help="Title used for the human partner (default: Origin)")
     p.add_argument("--temp", type=float, default=DEFAULT_TEMP)
     p.add_argument("--min-p", type=float, default=DEFAULT_MIN_P)
@@ -1056,6 +1243,7 @@ def main() -> int:
         min_p=args.min_p,
         default_voice=args.voice.strip().lower(),
         multiplicity=args.multiplicity,
+        multiplicity_mode=args.mode,
         blend_voices=args.blend_voices,
         callsign=args.callsign.strip() or "Origin",
     )

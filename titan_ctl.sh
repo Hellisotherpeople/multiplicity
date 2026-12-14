@@ -134,8 +134,10 @@ EOF
     <string>${TITAN_VOICE:-ronin}</string>
     <key>TITAN_MULTIPLICITY</key>
     <string>${TITAN_MULTIPLICITY:-1.0}</string>
+    <key>TITAN_MULTIPLICITY_MODE</key>
+    <string>${TITAN_MULTIPLICITY_MODE:-mosaic}</string>
     <key>TITAN_BLEND_VOICES</key>
-    <string>${TITAN_BLEND_VOICES:-3}</string>
+    <string>${TITAN_BLEND_VOICES:-4}</string>
     <key>TITAN_CALLSIGN</key>
     <string>${TITAN_CALLSIGN:-Origin}</string>
   </dict>
