@@ -4,6 +4,7 @@
 # dependencies = [
 #   "mlx-lm>=0.22.0",
 #   "mlx-audio>=0.6.0",
+#   "anthropic>=0.40.0",
 #   "soundfile",
 #   "numpy",
 # ]
@@ -47,6 +48,8 @@ from typing import Any
 
 import numpy as np
 import soundfile as sf
+
+from observer import AmbientObserver, DEFAULT_OBSERVER_CONFIG, FRONTIER_MODELS
 
 BASE = Path.home() / ".claude" / "sounds"
 REFS_DIR = BASE / "titan_refs"
@@ -981,6 +984,7 @@ class TitanEngine:
         self.pipeline_sentences = True
         self.active_cluster: str | None = None
         self.saved_clusters: dict[str, list[float]] = {}
+        self._observer_cfg_loaded: dict[str, Any] = dict(DEFAULT_OBSERVER_CONFIG)
 
         self._load_persisted_config()
         self._load_clusters()
@@ -1025,6 +1029,13 @@ class TitanEngine:
         self._player_thread.start()
         self._warmup()
 
+        self.observer = AmbientObserver(
+            local_llm_fn=self._raw_local_llm,
+            speak_fn=self._speak_observer_intervention,
+            get_callsign_fn=lambda: self.callsign,
+            initial_config=self._observer_cfg_loaded,
+        )
+
     @property
     def activity(self) -> str:
         if self._synth_active > 0:
@@ -1062,13 +1073,20 @@ class TitanEngine:
             if "active_cluster" in cfg:
                 ac = cfg["active_cluster"]
                 self.active_cluster = str(ac).strip() if isinstance(ac, str) and ac.strip() else None
+            if isinstance(cfg.get("observer"), dict):
+                self._observer_cfg_loaded = {**DEFAULT_OBSERVER_CONFIG, **cfg["observer"]}
         except Exception as e:
             print(f"[titan-daemon] Config load skipped: {e}", flush=True)
 
     def _save_persisted_config(self) -> None:
         try:
             CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG_PATH.write_text(json.dumps(self.get_config(), indent=2) + "\n")
+            data = self.get_config()
+            if hasattr(self, "observer"):
+                data["observer"] = self.observer.get_config()
+            else:
+                data["observer"] = dict(self._observer_cfg_loaded)
+            CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n")
         except Exception:
             pass
 
@@ -1248,6 +1266,45 @@ class TitanEngine:
         if not self.queue_playback:
             self.stop_audio()
         self.play_queue.put((wav_path, vol))
+
+    def _raw_local_llm(self, system_prompt: str, user_prompt: str, max_tokens: int = 180) -> str:
+        """General-purpose local Qwen3.5 call (pure min-p) shared with AmbientObserver."""
+        from mlx_lm import generate as llm_generate
+        from mlx_lm.sample_utils import make_sampler
+
+        msgs = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        try:
+            prompt = self.tok.apply_chat_template(
+                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+        except TypeError:
+            prompt = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+
+        sampler = make_sampler(temp=min(self.temp, 0.75), top_p=1.0, min_p=self.min_p, min_tokens_to_keep=1)
+        with self.gpu_lock:
+            return str(
+                llm_generate(
+                    self.llm,
+                    self.tok,
+                    prompt=prompt,
+                    max_tokens=max_tokens,
+                    sampler=sampler,
+                    verbose=False,
+                )
+            )
+
+    def _speak_observer_intervention(self, text: str, outcome: str = "open") -> None:
+        out_path = GEN_DIR / f"{int(time.time() * 1000)}_observer.wav"
+        self.synthesize(
+            text,
+            out_path,
+            telemetry={"turn_type": "notification", "needs_decision": outcome == "open", "outcome": outcome},
+            play_pipelined=True,
+        )
+        self.prune_generated()
 
     def _track_project(self, project: str) -> bool:
         now = time.time()
@@ -1611,6 +1668,13 @@ class TitanEngine:
             "tts_s": round(tts_s, 2),
         }
         self.history.append(rec)
+        if hasattr(self, "observer") and self.observer.config.get("enabled") and self.observer.config.get("memory_enabled"):
+            self.observer.memory.add(
+                source="claude_turn",
+                summary=text,
+                raw_text=str(payload.get("assistant", ""))[:600],
+                project=str(payload.get("project", "")),
+            )
         print(
             f"[titan-daemon] [{rec['turn_type']}|{outcome}|{len(voices_used)}v] "
             f"({llm_s:.2f}s+{tts_s:.2f}s) {text}",
@@ -1757,12 +1821,18 @@ def make_handler(engine: TitanEngine):
                         "male": len(engine.manifold.male_idx),
                     },
                     "config": engine.get_config(),
+                    "observer": engine.observer.get_status(),
+                    "frontier_models": list(FRONTIER_MODELS),
                     "clusters": sorted(engine.saved_clusters.keys()),
                     "sampling": {"temp": engine.temp, "min_p": engine.min_p, "top_p": 1.0},
                     "generated": engine.generated_count,
                 })
             elif self.path == "/config":
                 self._send(200, engine.get_config())
+            elif self.path == "/observer/status":
+                self._send(200, engine.observer.get_status())
+            elif self.path == "/observer/insights":
+                self._send(200, list(engine.observer.insights))
             elif self.path == "/clusters":
                 self._send(200, {"active": engine.active_cluster, "clusters": sorted(engine.saved_clusters.keys())})
             elif self.path == "/history":
@@ -1783,6 +1853,31 @@ def make_handler(engine: TitanEngine):
                     self._send(200, engine.handle_say(payload))
                 elif self.path == "/config":
                     self._send(200, engine.update_config(payload))
+                elif self.path == "/observer/config":
+                    cfg = engine.observer.update_config(payload)
+                    engine._save_persisted_config()
+                    self._send(200, cfg)
+                elif self.path == "/observer/ingest":
+                    res = engine.observer.process_event(
+                        source=str(payload.get("source", "screen_ocr")),
+                        summary=str(payload.get("summary", ""))[:500],
+                        raw_text=str(payload.get("raw_text", ""))[:3500],
+                        app=str(payload.get("app", "")),
+                        project=str(payload.get("project", "")),
+                        priority=str(payload.get("priority", "low")),
+                    )
+                    self._send(200, res)
+                elif self.path == "/observer/ask":
+                    res = engine.observer.ask_memory(
+                        str(payload.get("question", "")),
+                        speak=bool(payload.get("speak", False)),
+                    )
+                    self._send(200, res)
+                elif self.path == "/observer/clear-badge":
+                    engine.observer.clear_badge()
+                    self._send(200, {"cleared": True})
+                elif self.path == "/observer/wipe":
+                    self._send(200, engine.observer.wipe_memory())
                 elif self.path == "/save-cluster":
                     self._send(200, engine.save_current_cluster(payload.get("name")))
                 elif self.path == "/replay":

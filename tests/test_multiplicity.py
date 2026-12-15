@@ -269,6 +269,91 @@ def test_saved_cluster_anchor_pulls_manifold(tmp_path: Path):
     assert np.mean(cos_sims) > 0.35
 
 
+# =============================================================================
+# 4. Experimental (Beta) Ambient Observer: Memory, Supervisor & Silence Gate
+# =============================================================================
+
+import observer as obs_mod
+
+
+def test_observer_memory_store_fts_prune_and_wipe(tmp_path: Path):
+    mem = obs_mod.MemoryStore(tmp_path / "mem.db")
+    old_ts = 1000.0
+    mem.add("claude_turn", "Old expired entry", "ancient", ts=old_ts)
+    mem.add("claude_session", "Pytest failed in audio module", "AssertionError in shimmer", project="multiplicity")
+    mem.add("screen_ocr", "Reading NeurIPS sampling paper", "min-p truncation threshold", app="Preview")
+    assert mem.count() == 3
+
+    pruned = mem.prune(retention_hours=24.0)
+    assert pruned == 1
+    assert mem.count() == 2
+
+    hits = mem.search("shimmer pytest")
+    assert any("audio module" in h["summary"] for h in hits)
+
+    mem.wipe()
+    assert mem.count() == 0
+
+
+def test_session_supervisor_detects_collision_and_retry_loop(tmp_path: Path):
+    proj = tmp_path / "-Users-test-demo"
+    proj.mkdir()
+
+    # Two concurrent sessions editing the same file -> file_collision
+    s1 = proj / "sess1.jsonl"
+    s2 = proj / "sess2.jsonl"
+    edit_row = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/repo/core.py"}}]}}
+    s1.write_text(json.dumps(edit_row) + "\n")
+
+    # Session 2 also hits 3 consecutive tool errors -> retry_loop
+    loop_rows = [edit_row]
+    for _ in range(3):
+        loop_rows.append({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "pytest"}}]}})
+        loop_rows.append({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": "Exit code 1"}]}})
+    s2.write_text("\n".join(json.dumps(r) for r in loop_rows) + "\n")
+
+    sup = obs_mod.SessionSupervisor(projects_dir=tmp_path)
+    findings = sup.scan(active_window_s=300.0)
+    kinds = {f["kind"] for f in findings}
+    assert "file_collision" in kinds
+    assert "retry_loop" in kinds
+
+
+def test_observer_dormant_by_default_and_silence_gate(tmp_path: Path):
+    spoken: list[str] = []
+
+    def fake_llm(_sys: str, user_p: str, _max: int) -> str:
+        if "Question from Origin" in user_p:
+            return "The audio module hit a test failure in shimmer."
+        return json.dumps({"intervene": True, "urgency": "badge", "message": "Two sessions edited core.py. Returning to Origin."})
+
+    ob = obs_mod.AmbientObserver(
+        local_llm_fn=fake_llm,
+        speak_fn=lambda txt, _out: spoken.append(txt),
+        get_callsign_fn=lambda: "Origin",
+        initial_config={"enabled": False},
+        memory_path=tmp_path / "ob.db",
+    )
+    # Dormant when disabled: ignores events & writes nothing
+    res_off = ob.process_event(source="claude_session", summary="Ignored event", priority="urgent")
+    assert res_off.get("ignored") == "observer disabled"
+    assert ob.memory.count() == 0
+
+    # Enable, ingest event -> badge insight + queryable memory
+    ob.update_config({"enabled": True, "watch_sessions": False})
+    try:
+        res_on = ob.process_event(source="claude_session", summary="Two sessions edited core.py", raw_text="shimmer failure", priority="urgent")
+        assert res_on["urgency"] == "badge"
+        assert ob.unread_badge is not None
+        assert ob.memory.count() == 1
+
+        qa = ob.ask_memory("What failed in shimmer?")
+        assert "shimmer" in qa["answer"].lower()
+        assert qa["model"] == "local"
+    finally:
+        ob.update_config({"enabled": False})
+
+
 def test_reverb_ir_cache_and_all_render_modes():
     sr = 24000
     ir1 = td._get_reverb_irs(sr, 1.30)

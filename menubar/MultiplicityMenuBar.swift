@@ -4,6 +4,7 @@ import AVFoundation
 import CoreAudio
 import Foundation
 import Network
+import Vision
 
 // =============================================================================
 // Native AVAudioEngine Player (live mid-sentence volume, smooth fade-out,
@@ -266,6 +267,18 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var outputMenu: NSMenu!
     private var clustersMenu: NSMenu!
     private var recentMenu: NSMenu!
+    private var badgeBannerItem: NSMenuItem!
+    private var obsEnableItem: NSMenuItem!
+    private var obsSessionsItem: NSMenuItem!
+    private var obsScreenOCRItem: NSMenuItem!
+    private var obsSpeakItem: NSMenuItem!
+    private var obsBackendItems: [String: NSMenuItem] = [:]
+    private var obsModelItems: [String: NSMenuItem] = [:]
+    private var obsInsightsMenu: NSMenu!
+    private var obsMemoryInfoItem: NSMenuItem!
+    private var obsAskItem: NSMenuItem!
+    private var obsWipeItem: NSMenuItem!
+
     private var daemonStatusItem: NSMenuItem!
     private var toggleDaemonItem: NSMenuItem!
     private var speakTextItem: NSMenuItem!
@@ -273,9 +286,23 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var testItem: NSMenuItem!
 
     private var pollTimer: Timer?
+    private var ocrTimer: Timer?
     private var animTimer: Timer?
     private var animPhase: CGFloat = 0.0
     private var cohesionDebounce: Timer?
+
+    // Experimental Beta Ambient Observer state (100% OFF by default)
+    private var obsEnabled = false
+    private var obsWatchSessions = true
+    private var obsWatchScreenOCR = false
+    private var obsSpeakInterventions = true
+    private var obsBackend = "local"
+    private var obsEscalationModel = "claude-opus-5-5"
+    private var obsMemoryEvents = 0
+    private var obsUnreadBadge: [String: Any]? = nil
+    private var obsInsights: [[String: Any]] = []
+    private var lastOCRTokens: Set<String> = []
+    private var ocrInFlight = false
 
     private var daemonUp = false
     private var daemonActivity = "idle"
@@ -636,6 +663,11 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         statusHeaderItem.isEnabled = false
         menu.addItem(statusHeaderItem)
 
+        badgeBannerItem = NSMenuItem(title: "", action: #selector(speakAndClearBadge), keyEquivalent: "")
+        badgeBannerItem.target = self
+        badgeBannerItem.isHidden = true
+        menu.addItem(badgeBannerItem)
+
         toggleSoundItem = NSMenuItem(title: "Mute Sound", action: #selector(toggleSound), keyEquivalent: "m")
         toggleSoundItem.target = self
         menu.addItem(toggleSoundItem)
@@ -727,6 +759,74 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         recentParent.submenu = recentMenu
         menu.addItem(recentParent)
 
+        // Experimental (Beta): Ambient Observer, Local-First / Frontier Escalation & Rolling Memory
+        let betaParent = NSMenuItem(title: "Experimental (Beta)", action: nil, keyEquivalent: "")
+        let betaSub = NSMenu()
+
+        obsEnableItem = NSMenuItem(title: "Enable Ambient Observer (Beta)", action: #selector(toggleObsEnabled), keyEquivalent: "")
+        obsEnableItem.target = self; betaSub.addItem(obsEnableItem)
+
+        obsMemoryInfoItem = NSMenuItem(title: "Status: Off (0 memory events)", action: nil, keyEquivalent: "")
+        obsMemoryInfoItem.isEnabled = false; betaSub.addItem(obsMemoryInfoItem)
+
+        betaSub.addItem(NSMenuItem.separator())
+
+        obsSessionsItem = NSMenuItem(title: "Watch Claude Sessions & Git", action: #selector(toggleObsSessions), keyEquivalent: "")
+        obsSessionsItem.target = self; betaSub.addItem(obsSessionsItem)
+
+        obsScreenOCRItem = NSMenuItem(title: "Watch Screen via ANE OCR", action: #selector(toggleObsScreenOCR), keyEquivalent: "")
+        obsScreenOCRItem.target = self; betaSub.addItem(obsScreenOCRItem)
+
+        obsSpeakItem = NSMenuItem(title: "Spoken Interventions", action: #selector(toggleObsSpeak), keyEquivalent: "")
+        obsSpeakItem.target = self; betaSub.addItem(obsSpeakItem)
+
+        betaSub.addItem(NSMenuItem.separator())
+
+        let backendParent = NSMenuItem(title: "Reasoning Backend", action: nil, keyEquivalent: "")
+        let backendSub = NSMenu()
+        for (key, label) in [
+            ("local", "Local Only (Qwen3.5-4B · $0)"),
+            ("local-escalate", "Local Gate → Frontier Escalation"),
+            ("frontier", "Frontier Direct"),
+        ] {
+            let bi = NSMenuItem(title: label, action: #selector(selectObsBackend(_:)), keyEquivalent: "")
+            bi.target = self; bi.representedObject = key
+            backendSub.addItem(bi); obsBackendItems[key] = bi
+        }
+        backendParent.submenu = backendSub
+        betaSub.addItem(backendParent)
+
+        let modelParent = NSMenuItem(title: "Frontier Model", action: nil, keyEquivalent: "")
+        let modelSub = NSMenu()
+        for (key, label) in [
+            ("claude-haiku-5-5", "Claude Haiku 5.5 (Cheap · $0.10/M)"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5 (Balanced · $2/M)"),
+            ("claude-opus-5-5", "Claude Opus 5.5 (Default Frontier · $4/M)"),
+            ("claude-fable-5-2", "Claude Fable 5.2 (Maximum · $8/M)"),
+        ] {
+            let mi = NSMenuItem(title: label, action: #selector(selectObsModel(_:)), keyEquivalent: "")
+            mi.target = self; mi.representedObject = key
+            modelSub.addItem(mi); obsModelItems[key] = mi
+        }
+        modelParent.submenu = modelSub
+        betaSub.addItem(modelParent)
+
+        betaSub.addItem(NSMenuItem.separator())
+
+        obsAskItem = NSMenuItem(title: "Ask 24h Rolling Memory…", action: #selector(askRollingMemory), keyEquivalent: "")
+        obsAskItem.target = self; betaSub.addItem(obsAskItem)
+
+        let insightsParent = NSMenuItem(title: "Recent Insights", action: nil, keyEquivalent: "")
+        obsInsightsMenu = NSMenu()
+        insightsParent.submenu = obsInsightsMenu
+        betaSub.addItem(insightsParent)
+
+        obsWipeItem = NSMenuItem(title: "Wipe 24h Memory", action: #selector(wipeRollingMemory), keyEquivalent: "")
+        obsWipeItem.target = self; betaSub.addItem(obsWipeItem)
+
+        betaParent.submenu = betaSub
+        menu.addItem(betaParent)
+
         menu.addItem(NSMenuItem.separator())
 
         daemonStatusItem = NSMenuItem(title: "Daemon: Checking…", action: nil, keyEquivalent: "")
@@ -774,9 +874,11 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         syncSafetyGuards()
         rebuildOutputMenu()
         rebuildClustersMenu()
+        rebuildInsightsMenu()
         refreshIconAndLabels()
         pollDaemonHealth()
         pollHistory()
+        pollObserverInsights()
     }
 
     // MARK: - Animated Bespoke Multiplicity Rosette
@@ -844,6 +946,12 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 ctx.strokePath()
             } else {
                 ctx.fillEllipse(in: coreRect)
+            }
+
+            // Subtle corner indicator dot when Beta Screen OCR is armed OR an unread insight badge is waiting
+            if (self.obsEnabled && self.obsWatchScreenOCR) || self.obsUnreadBadge != nil {
+                NSColor.black.setFill()
+                ctx.fillEllipse(in: CGRect(x: 13.6, y: 13.6, width: 3.4, height: 3.4))
             }
 
             ctx.restoreGState()
@@ -923,6 +1031,38 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         speakClipboardItem.isEnabled = !effective && daemonUp && !synthesizingTest
         testItem.title = synthesizingTest ? "Synthesizing…" : "Test Voice"
         testItem.isEnabled = !effective && daemonUp && !synthesizingTest
+
+        // Experimental (Beta) Observer menu sync
+        obsEnableItem.state = obsEnabled ? .on : .off
+        obsEnableItem.isEnabled = daemonUp
+        obsSessionsItem.state = obsWatchSessions ? .on : .off
+        obsSessionsItem.isEnabled = daemonUp && obsEnabled
+        obsScreenOCRItem.state = obsWatchScreenOCR ? .on : .off
+        obsScreenOCRItem.isEnabled = daemonUp && obsEnabled
+        obsSpeakItem.state = obsSpeakInterventions ? .on : .off
+        obsSpeakItem.isEnabled = daemonUp && obsEnabled
+        for (k, item) in obsBackendItems {
+            item.state = (k == obsBackend) ? .on : .off
+            item.isEnabled = daemonUp && obsEnabled
+        }
+        for (k, item) in obsModelItems {
+            item.state = (k == obsEscalationModel) ? .on : .off
+            item.isEnabled = daemonUp && obsEnabled
+        }
+        obsAskItem.isEnabled = daemonUp && obsEnabled
+        obsWipeItem.isEnabled = daemonUp
+        obsMemoryInfoItem.title = obsEnabled
+            ? "Status: Active (\(obsMemoryEvents) events · \(obsBackend))"
+            : "Status: Off (0 background activity)"
+
+        if let b = obsUnreadBadge, let msg = b["message"] as? String, !msg.isEmpty {
+            let shortM = msg.count > 42 ? String(msg.prefix(41)) + "…" : msg
+            badgeBannerItem.title = "★ Insight: \(shortM)"
+            badgeBannerItem.isHidden = false
+        } else {
+            badgeBannerItem.isHidden = true
+        }
+        updateOCRTimer()
 
         if daemonUp {
             daemonStatusItem.title = manifoldCount > 0
@@ -1016,6 +1156,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             var count = 0
             var act = "idle"
             var cfg: [String: Any]?
+            var obs: [String: Any]?
             var clusters: [String] = []
             if let http = resp as? HTTPURLResponse, http.statusCode == 200, let data = data,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -1023,6 +1164,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 count = (obj["manifold_voices"] as? Int) ?? 0
                 act = (obj["activity"] as? String) ?? "idle"
                 cfg = obj["config"] as? [String: Any]
+                obs = obj["observer"] as? [String: Any]
                 clusters = (obj["clusters"] as? [String]) ?? []
             }
             DispatchQueue.main.async {
@@ -1042,6 +1184,18 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                     if let ps = cfg["pipeline_sentences"] as? Bool { self.pipelineSentences = ps }
                     if let md = cfg["min_turn_seconds"] as? Double { self.minTurnSeconds = md }
                     self.activeCluster = cfg["active_cluster"] as? String
+                }
+                if let obs = obs {
+                    self.obsMemoryEvents = (obs["memory_events"] as? Int) ?? 0
+                    self.obsUnreadBadge = obs["unread_badge"] as? [String: Any]
+                    if let ocfg = obs["config"] as? [String: Any] {
+                        if let v = ocfg["enabled"] as? Bool { self.obsEnabled = v }
+                        if let v = ocfg["watch_sessions"] as? Bool { self.obsWatchSessions = v }
+                        if let v = ocfg["watch_screen_ocr"] as? Bool { self.obsWatchScreenOCR = v }
+                        if let v = ocfg["speak_interventions"] as? Bool { self.obsSpeakInterventions = v }
+                        if let v = ocfg["backend"] as? String { self.obsBackend = v }
+                        if let v = ocfg["escalation_model"] as? String { self.obsEscalationModel = v }
+                    }
                 }
                 self.refreshIconAndLabels()
             }
@@ -1305,6 +1459,226 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     @objc private func testVoice() {
         speakArbitraryText("Audio channel active. Control returns to \(currentCallsign).")
+    }
+
+    // MARK: - Experimental (Beta) Ambient Observer, Privacy-Safe ANE OCR & Rolling Memory
+
+    private let ocrDeniedApps: [String] = [
+        "1password", "keychain", "passwords", "bitwarden", "keepass", "lastpass",
+        "signal", "messages", "whatsapp", "telegram", "zoom", "facetime",
+        "system settings", "system preferences",
+    ]
+
+    private func updateOCRTimer() {
+        let shouldRun = daemonUp && obsEnabled && obsWatchScreenOCR && !isEffectivelyMuted
+        if shouldRun {
+            if ocrTimer == nil {
+                ocrTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+                    self?.captureAndOCRScreenIfSafe()
+                }
+            }
+        } else if let t = ocrTimer {
+            t.invalidate()
+            ocrTimer = nil
+        }
+    }
+
+    private func captureAndOCRScreenIfSafe() {
+        guard daemonUp && obsEnabled && obsWatchScreenOCR && !isEffectivelyMuted && !ocrInFlight else { return }
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return }
+        let appName = frontApp.localizedName ?? ""
+        let lowerApp = appName.lowercased()
+        let bundle = (frontApp.bundleIdentifier ?? "").lowercased()
+        for denied in ocrDeniedApps {
+            if lowerApp.contains(denied) || bundle.contains(denied) {
+                return
+            }
+        }
+
+        ocrInFlight = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            defer { DispatchQueue.main.async { self?.ocrInFlight = false } }
+            guard let self = self else { return }
+
+            let tmpPath = NSTemporaryDirectory() + "multiplicity_ocr_\(UUID().uuidString).jpg"
+            defer { try? FileManager.default.removeItem(atPath: tmpPath) }
+
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-m", "-t", "jpg", tmpPath]
+            p.standardOutput = Pipe(); p.standardError = Pipe()
+            do {
+                try p.run()
+                p.waitUntilExit()
+            } catch {
+                return
+            }
+            guard p.terminationStatus == 0,
+                  let img = NSImage(contentsOfFile: tmpPath),
+                  let cgImg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return
+            }
+
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .fast
+            req.usesLanguageCorrection = false
+            let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+            guard (try? handler.perform([req])) != nil,
+                  let obs = req.results else { return }
+
+            let lines = obs.compactMap { $0.topCandidates(1).first?.string }
+            let joined = lines.joined(separator: " ")
+            if joined.count < 25 { return }
+
+            // Diff-gate via token Jaccard distance so static screens never send redundant events
+            let tokens = Set(joined.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+            guard !tokens.isEmpty else { return }
+            let inter = tokens.intersection(self.lastOCRTokens).count
+            let union = tokens.union(self.lastOCRTokens).count
+            let delta = union > 0 ? 1.0 - (Double(inter) / Double(union)) : 1.0
+            if delta < 0.22 { return }
+            self.lastOCRTokens = tokens
+
+            let snippet = String(joined.prefix(1800))
+            self.postJSON("/observer/ingest", body: [
+                "source": "screen_ocr",
+                "app": appName,
+                "summary": "Screen updated in \(appName): " + String(joined.prefix(180)),
+                "raw_text": snippet,
+                "priority": "low",
+            ])
+        }
+    }
+
+    private func pollObserverInsights() {
+        guard daemonUp else { return }
+        guard let url = URL(string: "\(baseURL)/observer/insights") else { return }
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 1.2)) { [weak self] data, resp, _ in
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200, let data = data,
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+            DispatchQueue.main.async {
+                self?.obsInsights = arr
+                self?.rebuildInsightsMenu()
+            }
+        }.resume()
+    }
+
+    private func rebuildInsightsMenu() {
+        obsInsightsMenu.removeAllItems()
+        if obsInsights.isEmpty {
+            let empty = NSMenuItem(title: "No insights yet", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            obsInsightsMenu.addItem(empty)
+            return
+        }
+        for ins in obsInsights.reversed().prefix(8) {
+            let ts = (ins["ts"] as? String) ?? ""
+            let msg = (ins["message"] as? String) ?? ""
+            let shortM = msg.count > 46 ? String(msg.prefix(45)) + "…" : msg
+            let mi = NSMenuItem(title: "[\(ts)] \(shortM)", action: #selector(speakInsightItem(_:)), keyEquivalent: "")
+            mi.target = self; mi.representedObject = msg
+            mi.isEnabled = !msg.isEmpty && daemonUp && !isEffectivelyMuted
+            obsInsightsMenu.addItem(mi)
+        }
+    }
+
+    @objc private func speakInsightItem(_ sender: NSMenuItem) {
+        guard let msg = sender.representedObject as? String else { return }
+        speakArbitraryText(msg)
+    }
+
+    @objc private func speakAndClearBadge() {
+        let msg = (obsUnreadBadge?["message"] as? String) ?? ""
+        obsUnreadBadge = nil
+        postJSON("/observer/clear-badge", body: [:])
+        refreshIconAndLabels()
+        if !msg.isEmpty && !isEffectivelyMuted {
+            speakArbitraryText(msg)
+        }
+    }
+
+    @objc private func toggleObsEnabled() {
+        obsEnabled.toggle()
+        refreshIconAndLabels()
+        postJSON("/observer/config", body: ["enabled": obsEnabled])
+    }
+
+    @objc private func toggleObsSessions() {
+        obsWatchSessions.toggle()
+        refreshIconAndLabels()
+        postJSON("/observer/config", body: ["watch_sessions": obsWatchSessions])
+    }
+
+    @objc private func toggleObsScreenOCR() {
+        let next = !obsWatchScreenOCR
+        if next && !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess()
+        }
+        obsWatchScreenOCR = next
+        refreshIconAndLabels()
+        postJSON("/observer/config", body: ["watch_screen_ocr": obsWatchScreenOCR])
+    }
+
+    @objc private func toggleObsSpeak() {
+        obsSpeakInterventions.toggle()
+        refreshIconAndLabels()
+        postJSON("/observer/config", body: ["speak_interventions": obsSpeakInterventions])
+    }
+
+    @objc private func selectObsBackend(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        obsBackend = key
+        refreshIconAndLabels()
+        postJSON("/observer/config", body: ["backend": key])
+    }
+
+    @objc private func selectObsModel(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        obsEscalationModel = key
+        refreshIconAndLabels()
+        postJSON("/observer/config", body: ["escalation_model": key])
+    }
+
+    @objc private func askRollingMemory() {
+        guard daemonUp && obsEnabled else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Ask 24h Rolling Memory (Beta)"
+        alert.informativeText = "Query recent Claude sessions, diffs, and captured context (\(obsBackend)):"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        field.placeholderString = "e.g. What failed in the other terminal earlier?"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Ask")
+        alert.addButton(withTitle: "Ask & Speak")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+
+        let resp = alert.runModal()
+        guard resp == .alertFirstButtonReturn || resp == .alertSecondButtonReturn else { return }
+        let q = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        let wantSpeak = (resp == .alertSecondButtonReturn)
+
+        postJSON("/observer/ask", body: ["question": q, "speak": wantSpeak]) { parsed in
+            let ans = (parsed?["answer"] as? String) ?? "No response from observer."
+            let model = (parsed?["model"] as? String) ?? "local"
+            NSApp.activate(ignoringOtherApps: true)
+            let out = NSAlert()
+            out.messageText = "Multiplicity Memory (\(model))"
+            out.informativeText = ans
+            out.addButton(withTitle: "OK")
+            out.runModal()
+        }
+    }
+
+    @objc private func wipeRollingMemory() {
+        postJSON("/observer/wipe", body: [:]) { [weak self] _ in
+            self?.obsMemoryEvents = 0
+            self?.obsUnreadBadge = nil
+            self?.obsInsights = []
+            self?.rebuildInsightsMenu()
+            self?.refreshIconAndLabels()
+        }
     }
 
     @objc private func quitApp() {

@@ -20,6 +20,7 @@ generated/
 .volume
 config.json
 saved_clusters.json
+observer_memory.db*
 chimes/
 __pycache__/
 .DS_Store

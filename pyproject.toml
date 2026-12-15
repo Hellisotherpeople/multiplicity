@@ -19,6 +19,9 @@ mlx = [
   "mlx-lm>=0.22.0",
   "mlx-audio>=0.6.0",
 ]
+frontier = [
+  "anthropic>=0.40.0",
+]
 dev = [
   "pytest>=8.0.0",
 ]
@@ -32,6 +35,7 @@ multiplicity-hook = "play_done:main"
 [tool.hatch.build.targets.wheel]
 only-include = [
   "titan_daemon.py",
+  "observer.py",
   "titan_speak.py",
   "build_voice_bank.py",
   "play_done.py",

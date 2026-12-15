@@ -21,7 +21,7 @@ for arg in "$@"; do
 done
 
 mkdir -p "$DEST/custom" "$DEST/titan_refs" "$DEST/global_refs" "$DEST/chimes" "$DEST/generated"
-cp "$SRC/play_done.py" "$SRC/titan_speak.py" "$SRC/titan_daemon.py" "$SRC/build_voice_bank.py" "$SRC/titan_ctl.sh" "$DEST/"
+cp "$SRC/play_done.py" "$SRC/titan_speak.py" "$SRC/titan_daemon.py" "$SRC/observer.py" "$SRC/build_voice_bank.py" "$SRC/titan_ctl.sh" "$DEST/"
 cp "$SRC/lines.json" "$DEST/custom_lines.json"
 chmod +x "$DEST/play_done.py" "$DEST/titan_speak.py" "$DEST/titan_daemon.py" "$DEST/build_voice_bank.py" "$DEST/titan_ctl.sh"
 
