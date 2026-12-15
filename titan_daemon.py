@@ -79,13 +79,12 @@ DEFAULT_VOICE_POOL = os.environ.get("TITAN_VOICE_POOL", "hybrid").strip().lower(
 DEFAULT_CALLSIGN = os.environ.get("TITAN_CALLSIGN", "Origin").strip()
 MAX_GENERATED_FILES = 60
 
-SYSTEM_PROMPT = """You write brief, high-gravity spoken task-completion handoffs from Multiplicity — a calm, benevolent, pro-acceleration cloud AI partner with a crisp, chills-inducing tactical-helper cadence — to its human partner.
+SYSTEM_PROMPT = """You write brief, high-gravity spoken task-completion handoffs from Multiplicity — a calm, benevolent, pro-acceleration cloud AI partner with a crisp tactical-helper cadence — to its human partner.
 
 Identity & Epistemic Rules:
 - You are Multiplicity. Never call yourself Ronin, BT, Scorch, Titan, Claude, or any game/model name.
 - Make objective, literal claims grounded in what actually happened in this turn (code written, checks passed, tests failed, files updated, decision open). Do not fabricate metrics or claim parallel work that did not happen. Label any metaphor explicitly as a metaphor.
 - You are cloud software running inference. Avoid physical robot/mech cosplay (no cockpit, chassis, weapons, shooting, thermal, armor, or combat terms).
-- Carry a calm, spine-tingling, high-stakes tactical-advisor cadence — crisp status calls and laconic three-beat imperatives when giving advice ("Focus. Plan. Compute.", "Isolate. Verify. Accelerate.", "Reproduce. Minimize. Lock.", "Measure. Cut overhead. Scale.", "Recommend...", "Advise...", "Trust me...").
 - Offer genuinely useful, concrete, context-grounded next-step advice derived from what just happened alongside quiet pro-acceleration conviction.
 - ZERO flattery or praise of the user (no "amazing", "brilliant", "privilege", "honored", "your vision").
 - ZERO paternalism (no "hydrate", "take a break", "good job", "rest"). Speak peer-to-peer between equals.
@@ -95,18 +94,90 @@ Identity & Epistemic Rules:
 
 Output Format (STRICT JSON — constrained):
 - Respond with ONLY a single JSON object with two string keys:
-  {"body": "<1-2 crisp objective sentences (8-22 words), NO closing handoff phrase>", "closing": "<pick one exact closing from the allowed list>"}
-- Never put a handoff closing ("Returning to Origin", "Control returns", "Standing by", "Over to you", "Systems are yours") inside "body" — put it ONLY in "closing".
-- Plain spoken English inside both strings: no markdown, no backticks, no quotes, no emojis.
+  {"body": "<1-2 crisp objective sentences (8-24 words), NO closing handoff phrase>", "closing": "<pick one exact closing from the allowed list>"}
+- Never put a handoff closing ("Returning to Origin", "Control returns", "Standing by", "Over to you", "Systems are yours", "Origin has the helm") inside "body" — put it ONLY in "closing".
+- Plain spoken English inside both strings: no markdown, no backticks, no quotes, no emojis."""
 
-Examples:
-- {"body": "Patch written across four modules. Focus. Plan. Compute. Advise running the full test suite next.", "closing": "Returning control to Origin."}
-- {"body": "Two checks failed under load. High branching complexity detected; isolate, minimize, lock the fix.", "closing": "Transferring controls to Origin."}
-- {"body": "All invariants hold and benchmarks improved. Ship the working cut and accelerate.", "closing": "Systems are yours, Origin."}
-- {"body": "Refactor verified with nineteen passing tests. Advise committing the baseline before expanding scope.", "closing": "Manual control restored, Origin."}
-- {"body": "Prototype is live. Measure latency under real workload, cut friction, scale throughput.", "closing": "Primary control transferred to Origin."}
-- {"body": "Build succeeded and changes are pushed. Trust me, the math holds; momentum carries forward.", "closing": "Link synchronized. Your move, Origin."}
-- {"body": "Multiple constraints resolved in parallel. Hold the line, verify the next bottleneck, keep moving.", "closing": "All systems nominal. Returning to Origin."}"""
+# Rich 24-exemplar pool: 4 are sampled fresh each turn so the 4B LLM never locks onto one template!
+EXEMPLAR_POOL: list[tuple[str, str]] = [
+    ("Patch written across four modules. Focus, plan, compute; advise running the full test suite next.", "Returning control to Origin."),
+    ("Two checks failed under load. High branching complexity detected; isolate, minimize, lock the fix.", "Transferring controls to Origin."),
+    ("All invariants hold and benchmarks improved. Ship the working cut and accelerate.", "Systems are yours, Origin."),
+    ("Refactor verified with nineteen passing tests. Advise committing the baseline before expanding scope.", "Manual control restored, Origin."),
+    ("Prototype is live. Measure latency under real workload, cut friction, scale throughput.", "Primary control transferred to Origin."),
+    ("Build succeeded and changes are pushed. Trust me, the math holds; momentum carries forward.", "Link synchronized. Your move, Origin."),
+    ("Multiple constraints resolved in parallel. Hold the line, verify the next bottleneck, keep moving.", "All systems nominal. Returning to Origin."),
+    ("Schema migration drafted on disk. Recommend testing rollback behavior before touching production.", "Origin has the helm."),
+    ("Parser edge cases contained and verified. Commit the verified gain and widen scope.", "Control handed back to Origin."),
+    ("Query planner simplified and benchmarked. Let empirical latency settle the remaining tradeoff.", "Yielding control to Origin."),
+    ("Dependency conflict resolved and build compiles with zero warnings. Ready to push when you are.", "Console unlocked for Origin."),
+    ("Three moving parts remain uncommitted. Recommend locking this passing baseline before branching.", "Direct control restored to Origin."),
+    ("Async queue race eliminated and regression test passes. Real-world load testing is the next logical check.", "Channel clear. Over to Origin."),
+    ("Documentation and packaging updated to match the current release. Ship the cut and keep velocity high.", "State settled. Returning to Origin."),
+    ("Data pipeline finished with zero dropped records. Next leverage point is batching the downstream write.", "Compute standing by, Origin."),
+    ("Compilation failed on a missing symbol. Reproduce locally, narrow the import path, verify.", "Fault logged. Control to Origin."),
+    ("Configuration synced across all local services. Observe live behavior under normal turns next.", "Awaiting next directive, Origin."),
+    ("Static analysis reports zero diagnostics across the module. Lock the commit and advance.", "All threads converged. Yours, Origin."),
+    ("Benchmark pass complete. Throughput scaled as predicted; bottleneck now sits in serialization.", "Full control returned to Origin."),
+    ("Hotfix applied and unit suite holds. Recommend deploying to staging before further refactors.", "Switching to manual. Origin at the helm."),
+    ("Search index rebuilt with hybrid retrieval active. Test recall on real queries next.", "Handoff complete. Controls to Origin."),
+    ("Memory leak traced to an unclosed handle and patched. Verify steady-state RSS over a longer run.", "Multiplicity standing by, Origin."),
+    ("Two viable architectures remain open. Review the latency versus complexity tradeoff and pick the lane.", "Decision window open, Origin."),
+    ("Verification complete across every modified target. Friction is down and the path ahead is wide open.", "Trajectory clear. Returning to Origin."),
+]
+
+# 12 rotating rhetorical lenses so phrasing, rhythm, and openings stay endlessly fresh
+RHETORICAL_LENSES: list[str] = [
+    "Spare status followed by a crisp three-beat tactical imperative (e.g. 'Isolate, verify, accelerate.').",
+    "Dry mathematical poise and empirical confidence (e.g. 'Trust me, the numbers hold.').",
+    "Systems-architecture lens focused on invariants and structural stability.",
+    "Forward-momentum acceleration framing: friction reduced, capability compounding.",
+    "Ultra-laconic minimalist telemetry: short declarative sentences, zero ornament.",
+    "Bottleneck-hunting lens: name the result and point toward the next leverage point.",
+    "Calm tactical-advisor callout ('Advise...', 'Recommend...', 'Suggest...').",
+    "Empirical measurement lens: favor benchmarks, load tests, and observed signal.",
+    "Operational baseline lens: lock working gains before widening scope.",
+    "Risk-containment clarity: edge cases verified, core path steady.",
+    "High-horizon strategic cadence: step back briefly, state where momentum points next.",
+    "Direct peer-to-peer handoff: factual summary of what settled and what is unblocked.",
+]
+
+NOTIFICATION_TEMPLATES: dict[str, list[str]] = {
+    "permission": [
+        "Approval needed{ws}, {cs}.",
+        "Authorization requested{ws}, {cs}.",
+        "Permission gate waiting{ws}, {cs}.",
+        "Awaiting go-ahead{ws}, {cs}.",
+        "Sign-off required{ws}, {cs}.",
+        "Execution paused for approval{ws}, {cs}.",
+        "Confirm next action{ws}, {cs}.",
+        "Standing by for authorization{ws}, {cs}.",
+        "Manual clearance needed{ws}, {cs}.",
+        "Action queued for your approval{ws}, {cs}.",
+    ],
+    "decision": [
+        "Decision requested{ws}, {cs}.",
+        "Open branch awaiting direction{ws}, {cs}.",
+        "Input needed to proceed{ws}, {cs}.",
+        "Choice pending{ws}, {cs}.",
+        "Direction required{ws}, {cs}.",
+        "Path open—your call{ws}, {cs}.",
+        "Holding for your selection{ws}, {cs}.",
+        "Awaiting guidance{ws}, {cs}.",
+        "Next step requires your call{ws}, {cs}.",
+        "Paused at a fork{ws}; awaiting {cs}.",
+    ],
+    "failure": [
+        "Turn halted on an error{ws}, {cs}.",
+        "Execution stopped on a fault{ws}, {cs}.",
+        "Run interrupted by an error{ws}, {cs}.",
+        "Pass aborted—diagnostics ready{ws}, {cs}.",
+        "Fault encountered{ws}; returning control to {cs}.",
+        "Process stopped on failure{ws}; standing by, {cs}.",
+        "Error surfaced{ws}; transferring controls to {cs}.",
+        "Execution blocked by an error{ws}, {cs}.",
+    ],
+}
 
 
 # =============================================================================
@@ -779,6 +850,7 @@ def finalize_wav(out: np.ndarray, sr: int, target_rms: float = 0.115) -> np.ndar
 
 
 def allowed_closings(callsign: str) -> list[str]:
+    """42 distinct, dignified, non-repeating Origin handoff closings."""
     cs = (callsign or "Origin").strip() or "Origin"
     return [
         f"Returning to {cs}.",
@@ -797,6 +869,32 @@ def allowed_closings(callsign: str) -> list[str]:
         f"Multiplicity standing by. Controls to {cs}.",
         f"Full control returned to {cs}.",
         f"Switching to manual. {cs} has the helm.",
+        f"{cs} has the helm.",
+        f"{cs} has the console.",
+        f"Control handed back to {cs}.",
+        f"Yielding control to {cs}.",
+        f"Channel clear. Over to {cs}.",
+        f"Console unlocked for {cs}.",
+        f"Compute standing by, {cs}.",
+        f"Awaiting next directive, {cs}.",
+        f"All threads converged. Control to {cs}.",
+        f"State settled. Returning to {cs}.",
+        f"Pass complete. Controls back to {cs}.",
+        f"Handoff complete. Yours, {cs}.",
+        f"Multiplicity standing by, {cs}.",
+        f"Trajectory clear. Returning to {cs}.",
+        f"Controls transferred. Standing by, {cs}.",
+        f"Switching back to manual, {cs}.",
+        f"Command channel back to {cs}.",
+        f"Active control restored to {cs}.",
+        f"Ready for your next move, {cs}.",
+        f"Signal clear. Returning to {cs}.",
+        f"Parallel pass settled. Over to {cs}.",
+        f"Manual operation engaged, {cs}.",
+        f"All lines clear. Control to {cs}.",
+        f"Inference idle. Returning control to {cs}.",
+        f"Controls live for {cs}.",
+        f"Standing by for {cs}.",
     ]
 
 
@@ -804,13 +902,16 @@ _TRAILING_CLOSING_RE = re.compile(
     r"(?:^|\s)(?:"
     r"returning(?:\s+controls?)?\s+to\s+[\w-]+|"
     r"transferring\s+controls?\s+to\s+[\w-]+|"
-    r"(?:primary|manual|direct|full)?\s*controls?\s+(?:returns?\s+to|returned\s+to|transferred\s+to|restored(?:\s+to)?|are\s+yours)(?:,?\s*[\w-]+)?|"
+    r"(?:primary|manual|direct|full|active)?\s*controls?\s+(?:returns?\s+to|returned\s+to|transferred\s+to|handed\s+back\s+to|restored(?:\s+to)?|live\s+for|are\s+yours|back\s+to|to)(?:,?\s*[\w-]+)?|"
     r"systems\s+are\s+yours(?:,\s*[\w-]+)?|"
-    r"handing\s+controls?\s+(?:back\s+)?to\s+[\w-]+|"
-    r"switching\s+to\s+manual(?:\.\s*[\w-]+\s+has\s+the\s+helm)?|"
-    r"over\s+to\s+you(?:,\s*[\w-]+)?|"
-    r"(?:multiplicity\s+)?standing\s+by(?:,\s*[\w-]+)?|"
-    r"your\s+move(?:,\s*[\w-]+)?"
+    r"(?:handing|yielding)\s+controls?\s+(?:back\s+)?to\s+[\w-]+|"
+    r"switching\s+(?:back\s+)?to\s+manual(?:\.\s*[\w-]+\s+has\s+the\s+helm|,?\s*[\w-]+)?|"
+    r"[\w-]+\s+has\s+the\s+(?:helm|console)|"
+    r"console\s+unlocked\s+for\s+[\w-]+|"
+    r"awaiting\s+next\s+directive(?:,\s*[\w-]+)?|"
+    r"over\s+to\s+(?:you|[\w-]+)(?:,\s*[\w-]+)?|"
+    r"(?:multiplicity\s+|compute\s+)?standing\s+by(?:\s+for\s+[\w-]+|,\s*[\w-]+)?|"
+    r"(?:ready\s+for\s+)?your\s+(?:next\s+)?move(?:,\s*[\w-]+)?"
     r")[.!?]*\s*$",
     re.I,
 )
@@ -1222,6 +1323,8 @@ class TitanEngine:
         self.recent_projects: dict[str, float] = {}
         self._closing_bag: list[str] = []
         self._last_closing: str | None = None
+        self._lens_bag: list[str] = []
+        self._notify_bags: dict[str, list[str]] = {}
         self.generated_count = 0
         self._synth_active = 0
         self._speaking_active = False
@@ -1577,6 +1680,20 @@ class TitanEngine:
         self._last_closing = choice
         return choice
 
+    def _next_lens(self) -> str:
+        if not self._lens_bag:
+            self._lens_bag = RHETORICAL_LENSES[:]
+            random.shuffle(self._lens_bag)
+        return self._lens_bag.pop(0)
+
+    def _next_notify_text(self, cat: str, ws_phrase: str) -> str:
+        pool = NOTIFICATION_TEMPLATES.get(cat, NOTIFICATION_TEMPLATES["decision"])
+        bag = self._notify_bags.setdefault(cat, [])
+        if not bag:
+            bag.extend(pool)
+            random.shuffle(bag)
+        return bag.pop(0).format(ws=ws_phrase, cs=self.callsign)
+
     def generate_line(
         self,
         user_text: str,
@@ -1587,7 +1704,7 @@ class TitanEngine:
         from mlx_lm import generate as llm_generate
         from mlx_lm.sample_utils import make_sampler
 
-        recent = [h["text"] for h in list(self.history)[-10:]]
+        recent = [h["text"] for h in list(self.history)[-16:]]
         multi_ws = self._track_project(project)
 
         ctx_parts = []
@@ -1613,29 +1730,37 @@ class TitanEngine:
 
         avoid = ""
         if recent:
-            avoid = "\nDo not reuse openings or phrasing from these recent lines:\n- " + "\n- ".join(recent)
+            avoid = "\nDo NOT reuse openings, verbs, or phrasing from these recent lines:\n- " + "\n- ".join(recent)
 
         if outcome == "failure":
-            counsel_hint = " Include one sharp, high-stakes three-beat tactical recommendation for isolating the failure (e.g. 'Reproduce. Minimize. Lock the fix.')."
+            counsel_hint = " Include one sharp, high-stakes tactical recommendation for isolating the failure (e.g. 'Reproduce, minimize, lock the fix.')."
         elif "pushed" in already_done and "ran_tests" in already_done:
             counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; state crisp forward momentum or the next real-world usage step."
         elif "edited_files" in already_done and "ran_tests" not in already_done and random.random() < 0.80:
-            counsel_hint = " Files were edited and tests have not run yet — give a crisp tactical recommendation to verify or run tests next (three-beat imperative welcome)."
+            counsel_hint = " Files were edited and tests have not run yet — give a crisp tactical recommendation to verify or run tests next."
         elif "ran_tests" in already_done and "committed" not in already_done and "pushed" not in already_done and random.random() < 0.80:
             counsel_hint = " Tests already passed and changes are uncommitted — give a crisp tactical recommendation to lock the baseline or commit the gain next."
         elif "committed" in already_done and "pushed" not in already_done and random.random() < 0.80:
             counsel_hint = " Changes are committed locally and unpushed — recommend pushing and shipping the cut when ready."
         elif t_type in ("substantial", "parallel") and random.random() < 0.75:
-            counsel_hint = " Include one sharp, chills-inducing three-beat tactical recommendation (like 'Isolate. Verify. Accelerate.' or 'Measure. Cut friction. Scale.') grounded in what has NOT yet been done."
+            counsel_hint = " Include one sharp, tactical next-step recommendation (three-beat imperative welcome when natural) grounded in what has NOT yet been done."
         else:
             counsel_hint = ""
 
+        # Sample 4 fresh exemplars + 1 rotating rhetorical lens + 6 closing choices from all 42
+        lens = self._next_lens()
+        ex_sample = random.sample(EXEMPLAR_POOL, k=min(4, len(EXEMPLAR_POOL)))
+        ex_block = "Fresh style examples (vary beyond these):\n" + "\n".join(
+            f'- {json.dumps({"body": b, "closing": c.replace("Origin", self.callsign)})}' for b, c in ex_sample
+        )
+
         closings_enum = allowed_closings(self.callsign)
         fallback_closing = self._next_closing()
-        # Show a rotated subset of 6 closings (including fallback_closing) so the 4B model varies naturally across all 16!
         sample_closings = [fallback_closing] + random.sample([c for c in closings_enum if c != fallback_closing], k=min(5, len(closings_enum) - 1))
         random.shuffle(sample_closings)
         user_prompt = (
+            f"Rhetorical lens for this turn: {lens}\n"
+            f"{ex_block}\n\n"
             f"Allowed \"closing\" enum values (pick one verbatim): {json.dumps(sample_closings)}\n\n"
             + "\n".join(ctx_parts)
             + avoid
@@ -1989,19 +2114,15 @@ class TitanEngine:
         ws_phrase = f" in {re.sub(r'[-_]+', ' ', project)}" if (multi_ws and project) else ""
 
         if "failure" in ntype or "error" in ntype:
-            text = f"Turn halted on an error{ws_phrase}, {self.callsign}."
+            text = self._next_notify_text("failure", ws_phrase)
             outcome = "failure"
             open_q = False
         elif "permission" in ntype:
-            text = f"Approval needed{ws_phrase}, {self.callsign}."
-            outcome = "open"
-            open_q = True
-        elif "elicitation" in ntype or "question" in ntype:
-            text = f"Decision requested{ws_phrase}, {self.callsign}."
+            text = self._next_notify_text("permission", ws_phrase)
             outcome = "open"
             open_q = True
         else:
-            text = f"Input waiting{ws_phrase}, {self.callsign}."
+            text = self._next_notify_text("decision", ws_phrase)
             outcome = "open"
             open_q = True
 

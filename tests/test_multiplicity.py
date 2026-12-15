@@ -449,7 +449,10 @@ def test_constrained_handoff_always_closes_with_origin():
     )
     assert out3 == "Tests passed across the stack. Returning control to Origin."
     assert any(out3.endswith(c) for c in allowed)
-    assert len(allowed) >= 15
+    assert len(allowed) >= 40
+    assert len(td.EXEMPLAR_POOL) >= 24
+    assert len(td.RHETORICAL_LENSES) >= 12
+    assert sum(len(v) for v in td.NOTIFICATION_TEMPLATES.values()) >= 25
 
     # 4. Complete three-beat triad MUST NEVER be truncated to a lone stub word
     out4 = td.parse_constrained_handoff(
