@@ -451,6 +451,13 @@ def test_constrained_handoff_always_closes_with_origin():
     assert any(out3.endswith(c) for c in allowed)
     assert len(allowed) >= 15
 
+    # 4. Complete three-beat triad MUST NEVER be truncated to a lone stub word
+    out4 = td.parse_constrained_handoff(
+        '{"body": "Patch written across four modules. Focus. Plan. Compute.", "closing": "Systems are yours, Origin."}',
+        "Origin",
+    )
+    assert out4 == "Patch written across four modules. Focus. Plan. Compute. Systems are yours, Origin."
+
 
 def test_manifold_voice_pools_local_global_hybrid(tmp_path: Path):
     rng = np.random.default_rng(9)

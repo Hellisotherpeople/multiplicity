@@ -139,10 +139,16 @@
       </div>
       <div class="row">
         <label>Voice Pool</label>
-        <select id="cfgPool" onchange="patchConfig({voice_pool: this.value})">
-          <option value="hybrid">Hybrid (All 8 Titans + 64 Global)</option>
-          <option value="local">All 8 Titans Only (Local Refs)</option>
+        <select id="cfgPool" onchange="patchConfig({voice_pool: this.value, pinned_voice: null})">
+          <option value="hybrid">Hybrid (All 14 Titans + 64 Global)</option>
+          <option value="local">All 14 Titans Only (Standard + Prime)</option>
           <option value="global">Global Manifold Only (64)</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Single Voice</label>
+        <select id="cfgSingleVoice" onchange="patchConfig({pinned_voice: this.value || null})">
+          <option value="">Off (Multiplicity Pool)</option>
         </select>
       </div>
       <div class="row">
@@ -437,6 +443,17 @@ async function refreshAll() {
   const cfg = h.config || {};
   document.getElementById('cfgMode').value = cfg.mode || 'mosaic';
   document.getElementById('cfgPool').value = cfg.voice_pool || 'hybrid';
+  const svSel = document.getElementById('cfgSingleVoice');
+  if (svSel.options.length <= 1 && h.available_voices) {
+    const addGroup = (label, list) => {
+      const og = document.createElement('optgroup'); og.label = label;
+      for (const v of list) { const o = document.createElement('option'); o.value = v; o.textContent = v; og.appendChild(o); }
+      svSel.appendChild(og);
+    };
+    addGroup('Titans (Standard + Prime)', h.available_voices.titans || []);
+    addGroup('Global Manifold (64)', h.available_voices.global || []);
+  }
+  svSel.value = cfg.pinned_voice || '';
   document.getElementById('cfgCoh').value = cfg.cohesion ?? 0.45;
   document.getElementById('cohVal').textContent = Math.round((cfg.cohesion ?? 0.45) * 100) + '%';
   document.getElementById('cfgCallsign').value = cfg.callsign || 'Origin';

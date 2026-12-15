@@ -849,7 +849,7 @@ def parse_constrained_handoff(
         bm = re.search(r'"body"\s*:\s*"([^"]+)', txt)
         body = bm.group(1).strip() if bm else txt
 
-    # Clean noise & strip any trailing duplicate handoff from body
+    # Clean noise & strip any trailing duplicate handoff from body — NO brittle sentence cutoffs!
     body = re.sub(r"[*`_#\"“”{}\[\]]+", "", body)
     body = re.sub(r"\s+", " ", body).strip()
     while True:
@@ -858,19 +858,14 @@ def parse_constrained_handoff(
             break
         body = stripped
 
-    # Cap body length to 2 crisp sentences
-    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", body) if s.strip()]
-    kept: list[str] = []
-    words = 0
-    for s in sents:
-        w = len(s.split())
-        if kept and (words + w > 24 or len(kept) >= 2):
-            break
-        kept.append(s)
-        words += w
-    body = " ".join(kept).strip()
+    # Only if the model ran out of tokens mid-sentence (no ending punctuation AND already contains
+    # a complete earlier sentence), drop the incomplete trailing fragment rather than cutting mid-thought.
     if body and body[-1] not in ".!?":
-        body += "."
+        last_end = max(body.rfind("."), body.rfind("!"), body.rfind("?"))
+        if last_end > 10:
+            body = body[: last_end + 1].strip()
+        else:
+            body += "."
     if not body:
         body = "Computation complete."
 
@@ -912,17 +907,23 @@ def split_pipeline_sentences(text: str) -> list[str]:
 
 FEM_REGISTERS = {"alto", "mezzo", "soprano"}
 MALE_REGISTERS = {"bass", "baritone", "tenor"}
-FEM_KNOWN_NAMES = {"ion", "monarch", "northstar", "tone"}
-MALE_KNOWN_NAMES = {"bt", "legion", "ronin", "scorch"}
+FEM_KNOWN_NAMES = {"ion", "ion_prime", "monarch", "northstar", "northstar_prime", "tone", "tone_prime"}
+MALE_KNOWN_NAMES = {"bt", "legion", "legion_prime", "ronin", "ronin_prime", "scorch", "scorch_prime"}
 LOCAL_REGISTER_HINTS = {
     "bt": "baritone",
     "ronin": "baritone",
+    "ronin_prime": "baritone",
     "legion": "baritone",
+    "legion_prime": "baritone",
     "scorch": "bass",
+    "scorch_prime": "bass",
     "monarch": "alto",
     "northstar": "alto",
+    "northstar_prime": "alto",
     "ion": "mezzo",
+    "ion_prime": "mezzo",
     "tone": "mezzo",
+    "tone_prime": "mezzo",
 }
 
 
@@ -1141,6 +1142,20 @@ class SpeakerManifold:
         self._pca_scale = scale
         self._pca_points = pts
 
+    def embedding_by_name(self, name: str) -> np.ndarray | None:
+        if self.embeddings is None:
+            return None
+        target = name.strip().lower()
+        for i, n in enumerate(self.names):
+            if n.lower() == target:
+                return self.embeddings[i].copy()
+        return None
+
+    def available_voices(self) -> dict[str, list[str]]:
+        titans = sorted([self.names[i] for i in (self.local_female_idx + self.local_male_idx)])
+        globals_ = sorted([self.names[i] for i in (self.global_female_idx + self.global_male_idx)])
+        return {"titans": titans, "global": globals_}
+
     def pca_map(self) -> dict[str, Any]:
         self._ensure_pca()
         return {"count": self.size, "points": self._pca_points}
@@ -1185,6 +1200,7 @@ class TitanEngine:
         self.blend_voices = max(0, int(blend_voices))
         self.cohesion = float(np.clip(cohesion, 0.0, 0.85))
         self.voice_pool = DEFAULT_VOICE_POOL if DEFAULT_VOICE_POOL in ("hybrid", "local", "global") else "hybrid"
+        self.pinned_voice: str | None = None
         self.callsign = callsign
         self.queue_playback = True
         self.instant_chime = True
@@ -1267,6 +1283,9 @@ class TitanEngine:
                 self.multiplicity_mode = str(cfg["mode"])
             if cfg.get("voice_pool") in ("hybrid", "local", "global"):
                 self.voice_pool = str(cfg["voice_pool"])
+            if "pinned_voice" in cfg:
+                pv = cfg["pinned_voice"]
+                self.pinned_voice = str(pv).strip().lower() if isinstance(pv, str) and pv.strip() else None
             if isinstance(cfg.get("callsign"), str) and cfg["callsign"].strip():
                 self.callsign = cfg["callsign"].strip()
             if "multiplicity" in cfg:
@@ -1326,6 +1345,7 @@ class TitanEngine:
         return {
             "mode": self.multiplicity_mode,
             "voice_pool": self.voice_pool,
+            "pinned_voice": self.pinned_voice,
             "cohesion": round(self.cohesion, 3),
             "multiplicity": round(self.multiplicity, 3),
             "callsign": self.callsign,
@@ -1346,6 +1366,9 @@ class TitanEngine:
             self.multiplicity_mode = str(patch["mode"])
         if patch.get("voice_pool") in ("hybrid", "local", "global"):
             self.voice_pool = str(patch["voice_pool"])
+        if "pinned_voice" in patch:
+            pv = patch["pinned_voice"]
+            self.pinned_voice = str(pv).strip().lower() if isinstance(pv, str) and pv.strip() else None
         if isinstance(patch.get("callsign"), str) and patch["callsign"].strip():
             self.callsign = patch["callsign"].strip()
         if "multiplicity" in patch:
@@ -1813,22 +1836,37 @@ class TitanEngine:
         ref_names: list[str] | None = None
         labels: list[str] = []
 
-        if self.manifold.size > 0:
-            sampled = self.manifold.sample_diverse(
-                n_voices,
-                cohesion=coh,
-                anchor_centroid=self._active_cluster_vec(),
-                voice_pool=self.voice_pool,
-            )
-            labels = [lbl for lbl, _ in sampled]
-            embs = [vec for _, vec in sampled]
-        elif self.refs:
-            names = list(self.refs.keys())
-            random.shuffle(names)
-            ref_names = names[:n_voices]
-            labels = ref_names[:]
-        else:
-            raise RuntimeError(f"No speaker_bank.npz or voice refs found in {BASE}")
+        # Single-voice pin (any Titan standard/Prime or any of the 64 global voices)
+        pv = self.pinned_voice
+        if pv:
+            mode = "solo"
+            if pv in self.refs:
+                # Use full ICL ref_audio + ref_text for 1:1 authentic fidelity on any Titan / Prime voice!
+                ref_names = [pv]
+                labels = [f"single:{pv}"]
+            else:
+                vec = self.manifold.embedding_by_name(pv)
+                if vec is not None:
+                    embs = [vec]
+                    labels = [f"single:{pv}"]
+
+        if embs is None and ref_names is None:
+            if self.manifold.size > 0:
+                sampled = self.manifold.sample_diverse(
+                    n_voices,
+                    cohesion=coh,
+                    anchor_centroid=self._active_cluster_vec(),
+                    voice_pool=self.voice_pool,
+                )
+                labels = [lbl for lbl, _ in sampled]
+                embs = [vec for _, vec in sampled]
+            elif self.refs:
+                names = list(self.refs.keys())
+                random.shuffle(names)
+                ref_names = names[:n_voices]
+                labels = ref_names[:]
+            else:
+                raise RuntimeError(f"No speaker_bank.npz or voice refs found in {BASE}")
 
         self._synth_active += 1
         try:
@@ -2132,6 +2170,7 @@ def make_handler(engine: TitanEngine):
                         "female": len(engine.manifold.female_idx),
                         "male": len(engine.manifold.male_idx),
                     },
+                    "available_voices": engine.manifold.available_voices(),
                     "config": engine.get_config(),
                     "observer": engine.observer.get_status(),
                     "frontier_models": list(FRONTIER_MODELS),

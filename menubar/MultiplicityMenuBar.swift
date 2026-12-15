@@ -279,6 +279,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     private var modeItems: [String: NSMenuItem] = [:]
     private var poolItems: [String: NSMenuItem] = [:]
+    private var singleVoiceItems: [String: NSMenuItem] = [:]
     private var autoMuteMicItem: NSMenuItem!
     private var unplugPauseItem: NSMenuItem!
     private var dndMuteItem: NSMenuItem!
@@ -344,6 +345,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     private var currentMode = "mosaic"
     private var currentVoicePool = "hybrid"
+    private var currentPinnedVoice: String? = nil
     private var currentCohesion = 0.45
     private var currentCallsign = "Origin"
     private var currentTemp = 0.95
@@ -794,8 +796,8 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         let poolParent = NSMenuItem(title: "Voice Pool", action: nil, keyEquivalent: "")
         let poolSub = NSMenu()
         for (key, label) in [
-            ("hybrid", "Hybrid (All 8 Titans + 64 Global)"),
-            ("local", "All 8 Titans Only (Local Refs)"),
+            ("hybrid", "Hybrid (All 14 Titans + 64 Global)"),
+            ("local", "All 14 Titans Only (Standard + Prime)"),
             ("global", "Global Manifold Only (64)"),
         ] {
             let pi = NSMenuItem(title: label, action: #selector(selectVoicePool(_:)), keyEquivalent: "")
@@ -804,6 +806,53 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         }
         poolParent.submenu = poolSub
         menu.addItem(poolParent)
+
+        // Single Voice submenu (BT-7274, all 7 Standard Titans, all 6 Prime Titans, + Featured Global Voices)
+        let svParent = NSMenuItem(title: "Single Voice", action: nil, keyEquivalent: "")
+        let svSub = NSMenu()
+        let offItem = NSMenuItem(title: "Off (Use Multiplicity Pool)", action: #selector(selectSingleVoice(_:)), keyEquivalent: "")
+        offItem.target = self; offItem.representedObject = ""
+        svSub.addItem(offItem); singleVoiceItems[""] = offItem
+        svSub.addItem(NSMenuItem.separator())
+
+        let addSV: (NSMenu, String, String) -> Void = { targetMenu, key, title in
+            let item = NSMenuItem(title: title, action: #selector(self.selectSingleVoice(_:)), keyEquivalent: "")
+            item.target = self; item.representedObject = key
+            targetMenu.addItem(item); self.singleVoiceItems[key] = item
+        }
+        addSV(svSub, "bt", "BT-7274")
+        svSub.addItem(NSMenuItem.separator())
+
+        let stdParent = NSMenuItem(title: "Standard Titans", action: nil, keyEquivalent: "")
+        let stdSub = NSMenu()
+        for (k, t) in [
+            ("ronin", "Ronin"), ("scorch", "Scorch"), ("legion", "Legion"),
+            ("monarch", "Monarch"), ("northstar", "Northstar"), ("ion", "Ion"), ("tone", "Tone"),
+        ] { addSV(stdSub, k, t) }
+        stdParent.submenu = stdSub; svSub.addItem(stdParent)
+
+        let prmParent = NSMenuItem(title: "Prime Titans", action: nil, keyEquivalent: "")
+        let prmSub = NSMenu()
+        for (k, t) in [
+            ("ronin_prime", "Ronin Prime"), ("scorch_prime", "Scorch Prime"), ("legion_prime", "Legion Prime"),
+            ("northstar_prime", "Northstar Prime"), ("ion_prime", "Ion Prime"), ("tone_prime", "Tone Prime"),
+        ] { addSV(prmSub, k, t) }
+        prmParent.submenu = prmSub; svSub.addItem(prmParent)
+
+        let globParent = NSMenuItem(title: "Featured Global Voices", action: nil, keyEquivalent: "")
+        let globSub = NSMenu()
+        for (k, t) in [
+            ("kyoto_alto", "Kyoto Alto"), ("reykjavik_alto", "Reykjavik Alto"),
+            ("lagos_baritone", "Lagos Baritone"), ("edinburgh_tenor", "Edinburgh Tenor"),
+            ("boston_bass", "Boston Bass"), ("cairo_baritone", "Cairo Baritone"),
+            ("paris_alto", "Paris Alto"), ("seoul_mezzo", "Seoul Mezzo"),
+            ("helsinki_bass", "Helsinki Bass"), ("mumbai_contralto", "Mumbai Contralto"),
+            ("dublin_alto", "Dublin Alto"), ("tokyo_baritone", "Tokyo Baritone"),
+        ] { addSV(globSub, k, t) }
+        globParent.submenu = globSub; svSub.addItem(globParent)
+
+        svParent.submenu = svSub
+        menu.addItem(svParent)
 
         // Saved Voice Clusters submenu
         let clustParent = NSMenuItem(title: "Voice Clusters", action: nil, keyEquivalent: "")
@@ -1127,7 +1176,12 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             item.isEnabled = daemonUp
         }
         for (k, item) in poolItems {
-            item.state = (k == currentVoicePool) ? .on : .off
+            item.state = (k == currentVoicePool && currentPinnedVoice == nil) ? .on : .off
+            item.isEnabled = daemonUp
+        }
+        let activeKey = currentPinnedVoice ?? ""
+        for (k, item) in singleVoiceItems {
+            item.state = (k == activeKey) ? .on : .off
             item.isEnabled = daemonUp
         }
 
@@ -1300,6 +1354,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 if let cfg = cfg {
                     if let m = cfg["mode"] as? String { self.currentMode = m }
                     if let vp = cfg["voice_pool"] as? String { self.currentVoicePool = vp }
+                    self.currentPinnedVoice = cfg["pinned_voice"] as? String
                     if let c = cfg["cohesion"] as? Double { self.currentCohesion = c }
                     if let cs = cfg["callsign"] as? String { self.currentCallsign = cs }
                     if let t = cfg["temp"] as? Double { self.currentTemp = t }
@@ -1367,8 +1422,17 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     @objc private func selectVoicePool(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
-        currentVoicePool = key; refreshIconAndLabels()
-        postJSON("/config", body: ["voice_pool": key])
+        currentVoicePool = key
+        currentPinnedVoice = nil
+        refreshIconAndLabels()
+        postJSON("/config", body: ["voice_pool": key, "pinned_voice": NSNull()])
+    }
+
+    @objc private func selectSingleVoice(_ sender: NSMenuItem) {
+        let key = (sender.representedObject as? String) ?? ""
+        currentPinnedVoice = key.isEmpty ? nil : key
+        refreshIconAndLabels()
+        postJSON("/config", body: ["pinned_voice": key.isEmpty ? NSNull() : key])
     }
 
     @objc private func selectOutputDevice(_ sender: NSMenuItem) {
