@@ -2,7 +2,7 @@
   <img src="assets/banner.svg" alt="Multiplicity — Local MLX Voice Manifold for Claude Code" width="100%"/>
 </p>
 
-# Multiplicity (`claude-titan-os`)
+# Multiplicity
 
 Always-on local MLX dynamic voice notifications for **Claude Code** on Apple Silicon.
 
@@ -62,8 +62,8 @@ Requires macOS on Apple Silicon (`16 GB+` RAM; use `--fast` for `~3 GB` footprin
 ### One-command full bootstrap
 
 ```bash
-git clone https://github.com/Hellisotherpeople/claude-titan-os.git
-cd claude-titan-os
+git clone https://github.com/Hellisotherpeople/multiplicity.git
+cd multiplicity
 ./install.sh --all          # full quality (~6 GB RAM)
 # or:
 ./install.sh --all --fast   # fast preset (Qwen3.5-2B + Qwen3-TTS-0.6B, ~3 GB RAM)

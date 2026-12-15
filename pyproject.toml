@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "claude-titan-os"
+name = "multiplicity"
 version = "3.0.0"
 description = "Multiplicity: always-on local MLX dynamic voice manifold and native macOS Menu Bar app for Claude Code."
 readme = "README.md"

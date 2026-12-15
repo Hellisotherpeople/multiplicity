@@ -91,16 +91,17 @@ Identity & Epistemic Rules:
 
 Output Format:
 - Output ONLY the spoken line: 1 to 2 sentences, 11 to 28 words total.
+- ALWAYS end with a crisp handoff closing to the partner's callsign (e.g. "Returning to Origin.", "Returning control to Origin.", "Transferring controls to Origin.", "Control returns to Origin.", "Standing by, Origin.") — vary the exact phrasing naturally across turns.
 - Plain text only. No quotes, no markdown, no stage directions, no emojis.
 - Vary openings and sentence structures across consecutive turns.
 
 Examples of the exact register:
-- Patch written and verified. Recommend committing the gain and moving to the next bottleneck, Origin.
-- Focus. Plan. Compute. Edits are on disk; suggest running the full test suite before pushing.
+- Patch written and verified. Recommend committing the gain and targeting the next bottleneck. Returning control to Origin.
+- Focus. Plan. Compute. Edits are on disk; suggest running the full test suite before pushing. Returning to Origin.
 - Checks hold across the updated modules. Recommend shipping the working version and iterating at speed. Transferring controls to Origin.
-- Prototype is live. Advised next step: measure latency under real workload, then scale up.
-- Two unit tests failed on the latest run. Recommend isolating the first failing case before widening changes, Origin.
-- Verification complete. Trust me, the numbers hold. Momentum compounds from here; controls are yours.
+- Prototype is live. Advised next step: measure latency under real workload, then scale up. Control returns to Origin.
+- Two unit tests failed on the latest run. Recommend isolating the first failing case before widening changes. Returning to Origin.
+- Verification complete. Trust me, the numbers hold. Momentum compounds from here; transferring controls to Origin.
 - Build succeeded. Every solved constraint widens what we can attempt next. Standing by, Origin."""
 
 
@@ -1298,10 +1299,10 @@ class TitanEngine:
             counsel_hint = ""
 
         user_prompt = (
-            f"Human partner callsign (use naturally on roughly half of lines): {self.callsign}\n\n"
+            f"Human partner callsign (ALWAYS end the line with a crisp handoff closing to {self.callsign}, such as 'Returning to {self.callsign}.', 'Returning control to {self.callsign}.', 'Transferring controls to {self.callsign}.', or 'Control returns to {self.callsign}.'): {self.callsign}\n\n"
             + "\n".join(ctx_parts)
             + avoid
-            + f"\n\nWrite one objective, spare spoken handoff line from Multiplicity (1-2 sentences, 11-28 words, zero flattery, zero paternalism, zero contrastive negation, no 'clean').{counsel_hint}"
+            + f"\n\nWrite one objective, spare spoken handoff line from Multiplicity (1-2 sentences, 11-28 words, zero flattery, zero paternalism, zero contrastive negation, no 'clean', ALWAYS ending with a handoff to {self.callsign}).{counsel_hint}"
         )
 
         msgs = [
