@@ -1125,7 +1125,7 @@ class TitanEngine:
         self.gpu_lock = threading.Lock()
         self.play_lock = threading.Lock()
         self.current_player: subprocess.Popen[bytes] | None = None
-        self.play_queue: queue.Queue[tuple[Path, str]] = queue.Queue()
+        self.play_queue: queue.Queue[tuple[Path, str, bool]] = queue.Queue()
         self.history: collections.deque[dict[str, Any]] = collections.deque(maxlen=25)
         self.recent_projects: dict[str, float] = {}
         self._closing_bag: list[str] = []
@@ -1347,7 +1347,7 @@ class TitanEngine:
 
     def _playback_worker(self) -> None:
         while True:
-            wav_path, vol = self.play_queue.get()
+            wav_path, vol, delete_after = self.play_queue.get()
             try:
                 if (BASE / ".muted").exists() or (BASE / ".auto_muted").exists():
                     continue
@@ -1370,12 +1370,16 @@ class TitanEngine:
                 with self.play_lock:
                     if self.current_player and self.current_player.poll() is not None:
                         self.current_player = None
+                if delete_after:
+                    wav_path.unlink(missing_ok=True)
                 self.play_queue.task_done()
 
     def stop_audio(self) -> None:
         while not self.play_queue.empty():
             try:
-                self.play_queue.get_nowait()
+                wav_path, _vol, delete_after = self.play_queue.get_nowait()
+                if delete_after:
+                    wav_path.unlink(missing_ok=True)
                 self.play_queue.task_done()
             except queue.Empty:
                 break
@@ -1405,11 +1409,11 @@ class TitanEngine:
             pass
         return str(DEFAULT_VOL)
 
-    def play_async(self, wav_path: Path, volume: str | None = None) -> None:
+    def play_async(self, wav_path: Path, volume: str | None = None, *, delete_after: bool = False) -> None:
         vol = self._resolve_volume(volume)
         if not self.queue_playback:
             self.stop_audio()
-        self.play_queue.put((wav_path, vol))
+        self.play_queue.put((wav_path, vol, delete_after))
 
     def _raw_local_llm(self, system_prompt: str, user_prompt: str, max_tokens: int = 180) -> str:
         """General-purpose local Qwen3.5 call (pure min-p) shared with AmbientObserver."""
@@ -1750,7 +1754,9 @@ class TitanEngine:
                     turn_type=turn_type, open_q=open_q, outcome=outcome,
                     tail_seconds=0.35, onset_chime=True,
                 )
-                self.play_async(p1, volume)
+                # Read p1 into memory for history stitching BEFORE playback worker deletes p1 on finish
+                a1, sr1 = sf.read(str(p1), dtype="float32")
+                self.play_async(p1, volume, delete_after=True)
                 d2, t2 = self._render_with_embeddings(
                     sents[1], embs, ref_names, p2,
                     temperature=temperature, mult=mult, mode=mode,
@@ -1758,14 +1764,11 @@ class TitanEngine:
                     open_q=open_q, outcome=outcome,
                     tail_seconds=1.15, onset_chime=False,
                 )
-                self.play_async(p2, volume)
-                # Stitch combined WAV to out_path for clean Replay / Pin history
+                a2, _ = sf.read(str(p2), dtype="float32")
+                self.play_async(p2, volume, delete_after=True)
+                # Stitch combined WAV to out_path for Replay / Pin history (p1/p2 cleaned up AFTER playback!)
                 try:
-                    a1, sr1 = sf.read(str(p1), dtype="float32")
-                    a2, _ = sf.read(str(p2), dtype="float32")
                     sf.write(str(out_path), np.concatenate([a1, a2], axis=0), sr1, subtype="PCM_16")
-                    p1.unlink(missing_ok=True)
-                    p2.unlink(missing_ok=True)
                 except Exception:
                     pass
                 return d1 + d2, t1 + t2, labels
