@@ -12,12 +12,15 @@ Whenever Claude finishes a turn (`Stop` hook) or waits for approval (`Notificati
 
 ## Audio Previews *(100% synthetic `VoiceDesign` manifold)*
 
-| Turn Type | Voices & Harmony | Preview |
+> Open [`docs/index.html`](docs/index.html) for an interactive in-browser audio preview player (or enable GitHub Pages on `/docs`).
+
+| Turn / Outcome | Voices & Harmony | Preview |
 |---|---|---|
 | **Quick** *(0 tools, short reply)* | 1 voice, warm `add9` | [`assets/samples/quick.mp3`](assets/samples/quick.mp3) |
 | **Substantial** *(edits / builds)* | 4 voices (`2F/2M`), `260 ms` liquid morphs, `add9` | [`assets/samples/substantial.mp3`](assets/samples/substantial.mp3) |
 | **Parallel** *(≥2 parallel tools / agents)* | 6 voices (`3F/3M`), opening superposition → center convergence | [`assets/samples/parallel.mp3`](assets/samples/parallel.mp3) |
 | **Open Question** *(awaiting decision)* | 4 voices (`2F/2M`), open suspended `sus2` chord | [`assets/samples/open_question.mp3`](assets/samples/open_question.mp3) |
+| **Failure / Error** *(failed check / `StopFailure`)* | 4 voices (`2F/2M`), calm grounded minor 9 (`m9`) | [`assets/samples/failure.mp3`](assets/samples/failure.mp3) |
 
 ---
 
@@ -72,13 +75,15 @@ This installs scripts into `~/.claude/sounds/`, registers async `Stop` + `Notifi
 
 ## Native macOS Menu Bar App (`MultiplicityMenuBar.app`)
 
-Lives in your top-right menu bar with a bespoke Retina orbital-convergence rosette icon (zero Dock icon):
+Lives in your top-right menu bar with a bespoke Retina orbital-convergence rosette icon that **gently animates while synthesizing or speaking** (zero Dock icon):
 
-- **Auto-Mute on Active Microphone (CoreAudio):** detects when Zoom, Google Meet, Slack Huddle, or FaceTime opens any input device, silences Multiplicity automatically, and restores audio once the call ends.
-- **Volume Slider (`5%–100%`)** & **Voice Cohesion Slider (`0%–85%`)** — live updates via `POST /config`, zero restart.
-- **Voice Mode Picker** (`Liquid Mosaic` / `Warm Choir` / `Solo Voice`).
-- **Options:** toggle Auto-Mute on Active Mic, Instant Onset Chime, Queue Overlapping Turns, and Minimum Turn Duration (`All turns` / `≥ 8 s` / `≥ 20 s`).
-- **Recent Lines Submenu:** 1-click replay of recent lines or pin your favorite line into `~/.claude/sounds/custom/`.
+- **Native `AVAudioEngine` Playback (port `7275`):** supports **live mid-sentence volume adjustment**, **smooth 160 ms fade-out on mute**, and an **Audio Output Device** selector (route Multiplicity to headphones or speakers independently of system audio). Falls back seamlessly to `afplay` when headless.
+- **Smart Safety Guards (CoreAudio):**
+  - **Auto-Mute on Active Microphone:** silences automatically during Zoom, Meet, Slack Huddle, or FaceTime calls and restores once the mic closes.
+  - **Pause if Headphones Unplug:** smoothly fades out and pauses if external/Bluetooth headphones disconnect so it never surprises a quiet room.
+  - **Auto-Mute in Focus / Do Not Disturb:** respects macOS Focus state.
+- **Live Controls (`POST /config`):** Volume slider (`5%–100%`), Voice Cohesion slider (`0%–85%`), **Voice Mode** (`Liquid Mosaic` / `Warm Choir` / `Solo Voice`), **Voice Clusters** (bookmark & lock onto favorite voice neighborhoods), **Edit Callsign…**, **Edit Sampling (`min_p` / `temp`)…**, and **Options** (`Instant Onset Chime`, `Queue Overlapping Turns`, `Pipeline Sentences`, `Speak on Turns ≥`).
+- **Recent Lines Submenu:** 1-click replay or pin your favorite line into `~/.claude/sounds/custom/`.
 - **Start / Stop Daemon** to free unified memory whenever you want.
 
 ---

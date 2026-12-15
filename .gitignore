@@ -16,8 +16,10 @@ generated/
 .muted
 .auto_muted
 .auto_mute_pref
+.menubar_prefs.json
 .volume
 config.json
+saved_clusters.json
 chimes/
 __pycache__/
 .DS_Store

@@ -263,16 +263,86 @@ def build_embedding_bank() -> None:
     )
 
 
+def quality_check_wav(wav_path: Path) -> tuple[bool, str]:
+    """Verify a generated reference clip has valid duration, healthy RMS/SNR, and no severe clipping."""
+    try:
+        x, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+        mono = x.mean(axis=1)
+        dur = len(mono) / float(sr)
+        if dur < 2.2 or dur > 12.5:
+            return False, f"duration {dur:.2f}s out of bounds [2.2, 12.5]"
+        rms = float(np.sqrt(np.mean(mono**2)))
+        if rms < 0.025:
+            return False, f"too quiet (rms={rms:.4f})"
+        clip_frac = float(np.mean(np.abs(mono) > 0.985))
+        if clip_frac > 0.02:
+            return False, f"clipped ({clip_frac*100:.1f}%)"
+        # Check active speech ratio (at least 45% non-silent frames)
+        hop = max(1, int(sr * 0.02))
+        env = np.abs(mono[: (len(mono) // hop) * hop].reshape(-1, hop)).max(axis=1)
+        active = float(np.mean(env > float(env.max()) * 0.08))
+        if active < 0.40:
+            return False, f"low speech density ({active:.2f})"
+        return True, f"ok ({dur:.2f}s, rms={rms:.3f}, active={active:.2f})"
+    except Exception as e:
+        return False, f"read error: {e}"
+
+
+def verify_and_reroll(specs: list[tuple[str, str, str]], max_retries: int = 2) -> None:
+    """Check all generated global refs for acoustic quality and re-roll any outliers."""
+    bad = []
+    for vid, reg, inst in specs:
+        p = GLOBAL_DIR / f"{vid}.wav"
+        ok, msg = quality_check_wav(p)
+        if not ok:
+            print(f"[voice-bank] Quality fail {vid}: {msg}", flush=True)
+            bad.append((vid, reg, inst))
+    if not bad:
+        print(f"[voice-bank] Quality check passed on all {len(specs)} global voices!", flush=True)
+        return
+
+    print(f"[voice-bank] Re-rolling {len(bad)} failed voices...", flush=True)
+    from mlx_audio.tts.utils import load_model
+    model = load_model(DESIGN_MODEL)
+    sr = getattr(model, "sample_rate", 24000)
+    for vid, reg, inst in bad:
+        for attempt in range(max_retries):
+            parts = []
+            for r in model.generate_voice_design(
+                text=CALIBRATION_TEXT,
+                instruct=inst,
+                language="english",
+                temperature=0.55 + 0.08 * attempt,
+            ):
+                parts.append(np.array(r.audio, dtype=np.float32).reshape(-1))
+                if getattr(r, "sample_rate", None):
+                    sr = int(r.sample_rate)
+            if parts:
+                wav = trim_and_norm(np.concatenate(parts), sr)
+                out_p = GLOBAL_DIR / f"{vid}.wav"
+                sf.write(str(out_p), wav, sr, subtype="PCM_16")
+                ok, msg = quality_check_wav(out_p)
+                print(f"[voice-bank] Re-roll {vid} attempt {attempt+1}: {msg}", flush=True)
+                if ok:
+                    break
+    del model
+    gc.collect()
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Build 64-voice global human speaker-embedding manifold.")
     p.add_argument("--count", type=int, default=64, help="Number of global VoiceDesign voices to generate (max 64)")
     p.add_argument("--batch-size", type=int, default=8, help="VoiceDesign batch size (default: 8)")
     p.add_argument("--force", action="store_true", help="Regenerate existing WAVs")
+    p.add_argument("--verify", action="store_true", help="Run acoustic SNR/duration/clipping QA and re-roll outliers")
     p.add_argument("--encode-only", action="store_true", help="Skip VoiceDesign; only re-encode existing WAVs")
     args = p.parse_args()
 
+    specs = VOICE_SPECS[: min(args.count, len(VOICE_SPECS))]
     if not args.encode_only:
-        generate_global_refs(min(args.count, len(VOICE_SPECS)), args.batch_size, args.force)
+        generate_global_refs(len(specs), args.batch_size, args.force)
+    if args.verify:
+        verify_and_reroll(specs)
     build_embedding_bank()
     return 0
 

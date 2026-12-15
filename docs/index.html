@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Multiplicity — Local MLX Voice Manifold for Claude Code</title>
+  <style>
+    :root {
+      --bg: #080a12;
+      --card: #101526;
+      --border: rgba(255, 255, 255, 0.11);
+      --gold: #e8b35a;
+      --indigo: #6fa8f7;
+      --text: #eef2fb;
+      --muted: #9aa9c9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 40px 20px 72px;
+      background: radial-gradient(circle at 50% 0%, #141a30 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      line-height: 1.55;
+    }
+    .wrap { max-width: 880px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 40px; }
+    header img { width: 100%; max-width: 860px; border-radius: 18px; border: 1px solid var(--border); }
+    p.lead { color: var(--muted); max-width: 660px; margin: 18px auto 0; font-size: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-top: 32px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .badge {
+      display: inline-block;
+      align-self: flex-start;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(232, 179, 90, 0.14);
+      color: var(--gold);
+      border: 1px solid rgba(232, 179, 90, 0.30);
+    }
+    .badge.open { background: rgba(111, 168, 247, 0.14); color: var(--indigo); border-color: rgba(111, 168, 247, 0.30); }
+    .badge.fail { background: rgba(224, 128, 128, 0.14); color: #f0a4a4; border-color: rgba(224, 128, 128, 0.30); }
+    .card h3 { margin: 0; font-size: 18px; font-weight: 600; }
+    .card p { margin: 0; font-size: 13.5px; color: var(--muted); flex: 1; }
+    audio { width: 100%; height: 38px; margin-top: 4px; }
+    footer { text-align: center; margin-top: 44px; color: var(--muted); font-size: 13px; }
+    a { color: var(--gold); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="../assets/banner.svg" alt="Multiplicity Banner" />
+      <p class="lead">
+        100% synthetic previews generated locally on Apple Silicon from the 64-voice global
+        <code>Qwen3-TTS VoiceDesign</code> manifold with 50-50 gender parity, liquid 260 ms morphs,
+        and F0 pitch-matched harmony.
+      </p>
+    </header>
+
+    <section class="grid">
+      <article class="card">
+        <span class="badge">Quick · 1 Voice · add9</span>
+        <h3>Quick Lookup</h3>
+        <p>Short Q&amp;A turn with zero tool edits — one calm voice sampled from the global manifold over warm add9 harmony.</p>
+        <audio controls preload="none" src="../assets/samples/quick.mp3"></audio>
+      </article>
+
+      <article class="card">
+        <span class="badge">Substantial · 4 Voices (2F/2M) · add9</span>
+        <h3>Substantial Edit &amp; Tests</h3>
+        <p>Four continuous Dirichlet-sampled voices gliding via 260 ms liquid morphs from intimate stereo inward to center.</p>
+        <audio controls preload="none" src="../assets/samples/substantial.mp3"></audio>
+      </article>
+
+      <article class="card">
+        <span class="badge">Parallel · 6 Voices (3F/3M) · add9</span>
+        <h3>Parallel Execution</h3>
+        <p>Simultaneous 3-voice opening superposition bloom collapsing smoothly into dead-center convergence.</p>
+        <audio controls preload="none" src="../assets/samples/parallel.mp3"></audio>
+      </article>
+
+      <article class="card">
+        <span class="badge open">Open Question · 4 Voices · sus2</span>
+        <h3>Decision Pending</h3>
+        <p>Resolves on an expectant suspended sus2 chord (no major 3rd) so you know by ear a choice awaits.</p>
+        <audio controls preload="none" src="../assets/samples/open_question.mp3"></audio>
+      </article>
+
+      <article class="card">
+        <span class="badge fail">Failure · 4 Voices · m9</span>
+        <h3>Failed Check / Error</h3>
+        <p>Grounded minor-9th cadence calmly signaling a failed test or build error without harsh alarm tones.</p>
+        <audio controls preload="none" src="../assets/samples/failure.mp3"></audio>
+      </article>
+    </section>
+
+    <footer>
+      <a href="https://github.com/Hellisotherpeople/claude-titan-os">View source on GitHub</a> · MIT License
+    </footer>
+  </div>
+</body>
+</html>

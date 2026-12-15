@@ -33,6 +33,7 @@ settings_path = Path(sys.argv[1])
 script_path = sys.argv[2]
 stop_cmd = f'python3 "{script_path}" 2>/dev/null || true'
 notif_cmd = f'python3 "{script_path}" --event notification 2>/dev/null || true'
+fail_cmd = f'python3 "{script_path}" --event stop_failure 2>/dev/null || true'
 
 if settings_path.exists():
     data = json.loads(settings_path.read_text())
@@ -75,6 +76,21 @@ if not has_notif:
     print(f"Added async Notification hook to {settings_path}")
 else:
     print(f"Notification hook already registered in {settings_path}")
+
+# 3. StopFailure hook (turn aborted on error -> calm Am9 failure cue)
+fail_list = hooks.setdefault("StopFailure", [])
+has_fail = any(
+    h.get("type") == "command" and "play_done.py" in str(h.get("command", ""))
+    for entry in fail_list
+    for h in entry.get("hooks", [])
+)
+if not has_fail:
+    fail_list.append({
+        "hooks": [{"type": "command", "command": fail_cmd, "async": True}],
+    })
+    print(f"Added async StopFailure hook to {settings_path}")
+else:
+    print(f"StopFailure hook already registered in {settings_path}")
 
 settings_path.write_text(json.dumps(data, indent=2) + "\n")
 EOF

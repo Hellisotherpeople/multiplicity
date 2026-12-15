@@ -203,6 +203,49 @@ def test_f0_pitch_tracking_and_pad_chord_difference():
     maj3_band = (freqs >= 272.0) & (freqs <= 282.0)
     assert float(mag_closed[maj3_band].max()) > float(mag_open[maj3_band].max()) * 5.0
 
+    # Failure outcome uses minor 3rd (261.6 Hz for root 110 Hz -> 110 * 2.378 = 261.6 Hz)
+    pad_fail_L, _ = td._make_harmonic_pad(env, sr, sr, root_hz=110.0, outcome="failure", onset_chime=False)
+    mag_fail = np.abs(np.fft.rfft(pad_fail_L))
+    min3_band = (freqs >= 256.0) & (freqs <= 267.0)
+    assert float(mag_fail[min3_band].max()) > float(mag_closed[min3_band].max()) * 5.0
+
+
+def test_pronunciation_normalizer_and_sentence_split():
+    s = td.normalize_for_speech("Updated README.md, JSONL parser, min-p sampler, and pytest CLI for v3.0.")
+    assert "read me" in s.lower()
+    assert "json lines" in s.lower()
+    assert "min p" in s.lower()
+    assert "pie test" in s.lower()
+    assert "version 3 point 0" in s.lower()
+
+    parts = td.split_pipeline_sentences("All eleven unit tests passed cleanly. Control returns to Origin.")
+    assert len(parts) == 2
+    assert parts[0].endswith("cleanly.")
+    assert parts[1] == "Control returns to Origin."
+    assert td.split_pipeline_sentences("Done. Go.") == ["Done. Go."]
+
+
+def test_telemetry_failure_outcome(tmp_path: Path):
+    tp = _write_transcript(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-14T07:00:00Z", "message": {"role": "user", "content": "Run pytest."}},
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:04Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+        {"type": "user", "timestamp": "2026-12-14T07:00:08Z", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": "Exit code 1\nFAILED tests/test_a.py"}]}},
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:12Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Two unit tests failed on the latest run."}]}},
+    ])
+    ctx = play_done.extract_turn_context({"transcript_path": str(tp)})
+    assert ctx["telemetry"]["outcome"] == "failure"
+
+
+def test_saved_cluster_anchor_pulls_manifold(tmp_path: Path):
+    m = td.SpeakerManifold(_make_fake_bank(tmp_path))
+    m.rng = np.random.default_rng(7)
+    anchor = np.zeros(64, dtype=np.float32)
+    anchor[5] = 17.5
+    vecs = [v for _, v in m.sample_diverse(6, cohesion=0.55, anchor_centroid=anchor)]
+    # Every sampled vector should have strong positive projection onto the bookmarked cluster anchor
+    cos_sims = [float(np.dot(v, anchor) / (np.linalg.norm(v) * np.linalg.norm(anchor))) for v in vecs]
+    assert np.mean(cos_sims) > 0.35
+
 
 def test_reverb_ir_cache_and_all_render_modes():
     sr = 24000

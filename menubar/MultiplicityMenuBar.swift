@@ -1,8 +1,251 @@
 import AppKit
+import AudioToolbox
+import AVFoundation
 import CoreAudio
 import Foundation
+import Network
+
+// =============================================================================
+// Native AVAudioEngine Player (live mid-sentence volume, smooth fade-out,
+// explicit CoreAudio output device routing)
+// =============================================================================
+
+final class NativeAudioPlayer {
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let lock = NSLock()
+    private var currentVolume: Float = 0.65
+    private var selectedDeviceID: AudioDeviceID? = nil
+    private var playSemaphore: DispatchSemaphore?
+    private(set) var isPlaying: Bool = false
+    var onStateChange: ((Bool) -> Void)?
+
+    init() {
+        engine.attach(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: nil)
+        engine.mainMixerNode.outputVolume = currentVolume
+    }
+
+    func setVolume(_ vol: Float) {
+        let clamped = min(max(vol, 0.0), 1.5)
+        lock.lock()
+        currentVolume = clamped
+        engine.mainMixerNode.outputVolume = clamped
+        lock.unlock()
+    }
+
+    func setOutputDevice(_ deviceID: AudioDeviceID?) {
+        lock.lock()
+        selectedDeviceID = deviceID
+        if engine.isRunning {
+            playerNode.stop()
+            engine.stop()
+        }
+        applyOutputDeviceLocked()
+        lock.unlock()
+    }
+
+    private func applyOutputDeviceLocked() {
+        guard let unit = engine.outputNode.audioUnit else { return }
+        var devID: AudioDeviceID
+        if let chosen = selectedDeviceID {
+            devID = chosen
+        } else {
+            // Reset to system default output device
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var defID: AudioDeviceID = 0
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &defID) == noErr else {
+                return
+            }
+            devID = defID
+        }
+        AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &devID,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+    }
+
+    func playBlocking(wavPath: String, volume: Float) -> Bool {
+        let url = URL(fileURLWithPath: wavPath)
+        guard let file = try? AVAudioFile(forReading: url) else { return false }
+
+        let sem = DispatchSemaphore(value: 0)
+        lock.lock()
+        // Stop any previous playback cleanly
+        if playerNode.isPlaying {
+            playerNode.stop()
+            playSemaphore?.signal()
+        }
+        playSemaphore = sem
+        currentVolume = min(max(volume, 0.0), 1.5)
+
+        // Reconnect with the file's exact processing format (handles mono or stereo cleanly)
+        if engine.isRunning {
+            engine.stop()
+        }
+        applyOutputDeviceLocked()
+        engine.disconnectNodeOutput(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: file.processingFormat)
+        engine.mainMixerNode.outputVolume = currentVolume
+
+        do {
+            try engine.start()
+        } catch {
+            isPlaying = false
+            playSemaphore = nil
+            lock.unlock()
+            return false
+        }
+
+        isPlaying = true
+        let cb = onStateChange
+        playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self = self else { return }
+            self.lock.lock()
+            let matches = (self.playSemaphore === sem)
+            if matches {
+                self.isPlaying = false
+                self.playSemaphore = nil
+            }
+            self.lock.unlock()
+            sem.signal()
+            if matches {
+                DispatchQueue.main.async { self.onStateChange?(false) }
+            }
+        }
+        playerNode.play()
+        lock.unlock()
+
+        DispatchQueue.main.async { cb?(true) }
+        _ = sem.wait(timeout: .now() + 28.0)
+        return true
+    }
+
+    func fadeOutAndStop() {
+        lock.lock()
+        let wasPlaying = isPlaying || playerNode.isPlaying
+        let startVol = engine.mainMixerNode.outputVolume
+        lock.unlock()
+        guard wasPlaying else { return }
+
+        // Smooth 160ms linear fade-out so muting never clicks or jolts
+        let steps = 8
+        for i in 1...steps {
+            let v = startVol * Float(steps - i) / Float(steps)
+            engine.mainMixerNode.outputVolume = v
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+
+        lock.lock()
+        playerNode.stop()
+        engine.mainMixerNode.outputVolume = currentVolume
+        isPlaying = false
+        playSemaphore?.signal()
+        playSemaphore = nil
+        let cb = onStateChange
+        lock.unlock()
+        DispatchQueue.main.async { cb?(false) }
+    }
+}
+
+// =============================================================================
+// Tiny Localhost HTTP Audio Endpoint (127.0.0.1:7275) for titan_daemon.py
+// =============================================================================
+
+final class LocalAudioServer {
+    private var listener: NWListener?
+    private let player: NativeAudioPlayer
+    private let queue = DispatchQueue(label: "com.claude.titan-os.audio-server", qos: .userInitiated)
+
+    init(player: NativeAudioPlayer) {
+        self.player = player
+    }
+
+    func start(port: UInt16 = 7275) {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
+        guard let l = try? NWListener(using: params) else { return }
+        l.newConnectionHandler = { [weak self] conn in
+            self?.handleConnection(conn)
+        }
+        l.start(queue: queue)
+        listener = l
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+            guard let self = self, let data = data, let raw = String(data: data, encoding: .utf8) else {
+                conn.cancel()
+                return
+            }
+            let parts = raw.components(separatedBy: "\r\n\r\n")
+            let headerLines = parts.first?.components(separatedBy: "\r\n") ?? []
+            let reqLine = headerLines.first ?? ""
+            let bodyStr = parts.count > 1 ? parts.dropFirst().joined(separator: "\r\n\r\n") : "{}"
+            let json = (try? JSONSerialization.jsonObject(with: Data(bodyStr.utf8)) as? [String: Any]) ?? [:]
+
+            var status = "200 OK"
+            var respBody = "{\"ok\":true}"
+
+            if reqLine.contains("POST /play") {
+                if let wav = json["wav"] as? String {
+                    let vol = Float((json["volume"] as? Double) ?? 0.65)
+                    let ok = self.player.playBlocking(wavPath: wav, volume: vol)
+                    if !ok {
+                        status = "500 Internal Server Error"
+                        respBody = "{\"ok\":false}"
+                    }
+                } else {
+                    status = "400 Bad Request"
+                    respBody = "{\"error\":\"missing wav\"}"
+                }
+            } else if reqLine.contains("POST /stop") {
+                self.player.fadeOutAndStop()
+            } else if reqLine.contains("GET /health") {
+                respBody = "{\"status\":\"ok\",\"playing\":\(self.player.isPlaying ? "true" : "false")}"
+            } else {
+                status = "404 Not Found"
+                respBody = "{\"error\":\"not found\"}"
+            }
+
+            let resp = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(respBody.utf8.count)\r\nConnection: close\r\n\r\n\(respBody)"
+            conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        }
+    }
+}
+
+// =============================================================================
+// CoreAudio Device Discovery & System Guard Helpers
+// =============================================================================
+
+struct AudioOutDevice {
+    let id: AudioDeviceID
+    let uid: String
+    let name: String
+    let isBuiltIn: Bool
+}
+
+// =============================================================================
+// Main Menu Bar Application Delegate
+// =============================================================================
 
 final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let audioPlayer = NativeAudioPlayer()
+    private var audioServer: LocalAudioServer!
+
     private var statusItem: NSStatusItem!
     private var statusHeaderItem: NSMenuItem!
     private var toggleSoundItem: NSMenuItem!
@@ -13,58 +256,168 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     private var modeItems: [String: NSMenuItem] = [:]
     private var autoMuteMicItem: NSMenuItem!
+    private var unplugPauseItem: NSMenuItem!
+    private var dndMuteItem: NSMenuItem!
     private var chimeItem: NSMenuItem!
     private var queueItem: NSMenuItem!
+    private var pipelineItem: NSMenuItem!
     private var minDurItems: [Double: NSMenuItem] = [:]
 
+    private var outputMenu: NSMenu!
+    private var clustersMenu: NSMenu!
     private var recentMenu: NSMenu!
     private var daemonStatusItem: NSMenuItem!
     private var toggleDaemonItem: NSMenuItem!
     private var testItem: NSMenuItem!
 
-    private var timer: Timer?
+    private var pollTimer: Timer?
+    private var animTimer: Timer?
+    private var animPhase: CGFloat = 0.0
     private var cohesionDebounce: Timer?
+
     private var daemonUp = false
+    private var daemonActivity = "idle"
     private var manifoldCount = 0
     private var micActive = false
+    private var dndActive = false
+    private var unpluggedPaused = false
+    private var lastDefaultWasExternal = false
     private var synthesizingTest = false
 
     private var currentMode = "mosaic"
     private var currentCohesion = 0.45
+    private var currentCallsign = "Origin"
+    private var currentTemp = 0.95
+    private var currentMinP = 0.08
     private var instantChime = true
     private var queuePlayback = true
+    private var pipelineSentences = true
     private var minTurnSeconds = 0.0
+    private var activeCluster: String? = nil
+    private var savedClusters: [String] = []
     private var recentEntries: [[String: Any]] = []
+    private var selectedOutputUID: String? = nil
 
     private let baseURL = "http://127.0.0.1:7274"
-    private let soundsDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".claude/sounds")
+    private let soundsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sounds")
     private var muteFile: URL { soundsDir.appendingPathComponent(".muted") }
     private var autoMuteFile: URL { soundsDir.appendingPathComponent(".auto_muted") }
-    private var autoMutePrefFile: URL { soundsDir.appendingPathComponent(".auto_mute_pref") }
     private var volumeFile: URL { soundsDir.appendingPathComponent(".volume") }
+    private var prefsFile: URL { soundsDir.appendingPathComponent(".menubar_prefs.json") }
     private var daemonPlist: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/com.claude.titan-os.plist")
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/com.claude.titan-os.plist")
     }
     private var ctlScript: String { soundsDir.appendingPathComponent("titan_ctl.sh").path }
 
-    private var isManuallyMuted: Bool {
-        FileManager.default.fileExists(atPath: muteFile.path)
-    }
+    private var prefAutoMuteMic = true
+    private var prefPauseOnUnplug = true
+    private var prefAutoMuteDND = true
 
-    private var isAutoMuteEnabled: Bool {
-        if let raw = try? String(contentsOf: autoMutePrefFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
-            return raw != "0"
+    private var isManuallyMuted: Bool { FileManager.default.fileExists(atPath: muteFile.path) }
+    private var autoMuteReason: String? {
+        if prefAutoMuteMic && micActive { return "Mic Active" }
+        if prefPauseOnUnplug && unpluggedPaused { return "Headphones Unplugged" }
+        if prefAutoMuteDND && dndActive { return "Focus / DND" }
+        return nil
+    }
+    private var isEffectivelyMuted: Bool { isManuallyMuted || autoMuteReason != nil }
+    private var isAnimated: Bool { !isEffectivelyMuted && (audioPlayer.isPlaying || daemonActivity != "idle" || synthesizingTest) }
+
+    // MARK: - CoreAudio Queries
+
+    private func listOutputDevices() -> [AudioOutDevice] {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr, size > 0 else {
+            return []
         }
-        return true // ON by default
+        var devs = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devs) == noErr else {
+            return []
+        }
+
+        var out: [AudioOutDevice] = []
+        for dev in devs {
+            var outAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyStreamConfiguration,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var cfgSize: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(dev, &outAddr, 0, nil, &cfgSize) == noErr, cfgSize > 0 else { continue }
+            let buf = UnsafeMutableRawPointer.allocate(byteCount: Int(cfgSize), alignment: MemoryLayout<AudioBufferList>.alignment)
+            defer { buf.deallocate() }
+            guard AudioObjectGetPropertyData(dev, &outAddr, 0, nil, &cfgSize, buf) == noErr else { continue }
+            let abl = UnsafeMutableAudioBufferListPointer(buf.assumingMemoryBound(to: AudioBufferList.self))
+            if abl.reduce(0, { $0 + Int($1.mNumberChannels) }) == 0 { continue }
+
+            var nameAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioObjectPropertyName,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var cfName: Unmanaged<CFString>?
+            var nSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            var name = "Audio Device \(dev)"
+            if AudioObjectGetPropertyData(dev, &nameAddr, 0, nil, &nSize, &cfName) == noErr, let un = cfName {
+                name = un.takeRetainedValue() as String
+            }
+
+            var uidAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyDeviceUID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var cfUID: Unmanaged<CFString>?
+            var uSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            var uid = "\(dev)"
+            if AudioObjectGetPropertyData(dev, &uidAddr, 0, nil, &uSize, &cfUID) == noErr, let un = cfUID {
+                uid = un.takeRetainedValue() as String
+            }
+
+            var trAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyTransportType,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var tr: UInt32 = 0
+            var trSize = UInt32(MemoryLayout<UInt32>.size)
+            var builtIn = false
+            if AudioObjectGetPropertyData(dev, &trAddr, 0, nil, &trSize, &tr) == noErr {
+                builtIn = (tr == kAudioDeviceTransportTypeBuiltIn)
+            }
+            out.append(AudioOutDevice(id: dev, uid: uid, name: name, isBuiltIn: builtIn))
+        }
+        return out
     }
 
-    private var isEffectivelyMuted: Bool {
-        isManuallyMuted || (isAutoMuteEnabled && micActive)
+    private func defaultOutputIsExternal() -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dev: AudioDeviceID = 0
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr else {
+            return false
+        }
+        var trAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var tr: UInt32 = 0
+        var trSize = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(dev, &trAddr, 0, nil, &trSize, &tr) == noErr {
+            return tr != kAudioDeviceTransportTypeBuiltIn
+        }
+        return false
     }
-
-    // MARK: - CoreAudio Live Microphone Detection
 
     private func detectActiveMicrophone() -> Bool {
         var addr = AudioObjectPropertyAddress(
@@ -73,34 +426,27 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             mElement: kAudioObjectPropertyElementMain
         )
         var dataSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize) == noErr,
-              dataSize > 0 else { return false }
-
-        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        var devices = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize) == noErr, dataSize > 0 else {
+            return false
+        }
+        var devices = [AudioDeviceID](repeating: 0, count: Int(dataSize) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize, &devices) == noErr else {
             return false
         }
-
         for dev in devices {
-            // Check if device has any input channels
             var inAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyStreamConfiguration,
                 mScope: kAudioDevicePropertyScopeInput,
                 mElement: kAudioObjectPropertyElementMain
             )
             var cfgSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(dev, &inAddr, 0, nil, &cfgSize) == noErr, cfgSize > 0 else {
-                continue
-            }
-            let bufPtr = UnsafeMutableRawPointer.allocate(byteCount: Int(cfgSize), alignment: MemoryLayout<AudioBufferList>.alignment)
-            defer { bufPtr.deallocate() }
-            guard AudioObjectGetPropertyData(dev, &inAddr, 0, nil, &cfgSize, bufPtr) == noErr else { continue }
-            let abl = UnsafeMutableAudioBufferListPointer(bufPtr.assumingMemoryBound(to: AudioBufferList.self))
-            let inputChannels = abl.reduce(0) { $0 + Int($1.mNumberChannels) }
-            if inputChannels == 0 { continue }
+            guard AudioObjectGetPropertyDataSize(dev, &inAddr, 0, nil, &cfgSize) == noErr, cfgSize > 0 else { continue }
+            let buf = UnsafeMutableRawPointer.allocate(byteCount: Int(cfgSize), alignment: MemoryLayout<AudioBufferList>.alignment)
+            defer { buf.deallocate() }
+            guard AudioObjectGetPropertyData(dev, &inAddr, 0, nil, &cfgSize, buf) == noErr else { continue }
+            let abl = UnsafeMutableAudioBufferListPointer(buf.assumingMemoryBound(to: AudioBufferList.self))
+            if abl.reduce(0, { $0 + Int($1.mNumberChannels) }) == 0 { continue }
 
-            // Check if this input device is currently running anywhere (Zoom, Meet, Slack, FaceTime, etc.)
             var runAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
                 mScope: kAudioDevicePropertyScopeInput,
@@ -115,26 +461,79 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         return false
     }
 
-    private func syncAutoMuteState() {
-        let nowActive = isAutoMuteEnabled && detectActiveMicrophone()
-        let changed = (nowActive != micActive)
-        micActive = nowActive
-        if nowActive {
-            if !FileManager.default.fileExists(atPath: autoMuteFile.path) {
-                FileManager.default.createFile(atPath: autoMuteFile.path, contents: nil)
-                stopAllAudio()
-            }
-        } else {
-            if FileManager.default.fileExists(atPath: autoMuteFile.path) {
-                try? FileManager.default.removeItem(at: autoMuteFile)
+    private func detectFocusDND() -> Bool {
+        let p = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
+        guard let data = try? Data(contentsOf: p),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["data"] as? [[String: Any]] else {
+            return false
+        }
+        for entry in arr {
+            if let records = entry["storeAssertionRecords"] as? [[String: Any]], !records.isEmpty {
+                return true
             }
         }
-        if changed {
-            refreshIconAndLabels()
+        return false
+    }
+
+    private func syncSafetyGuards() {
+        let extNow = defaultOutputIsExternal()
+        if prefPauseOnUnplug && lastDefaultWasExternal && !extNow {
+            // Headphones/Bluetooth just unplugged -> safety pause immediately!
+            unpluggedPaused = true
+        } else if extNow {
+            unpluggedPaused = false
+        }
+        lastDefaultWasExternal = extNow
+
+        micActive = prefAutoMuteMic && detectActiveMicrophone()
+        dndActive = prefAutoMuteDND && detectFocusDND()
+
+        let shouldAutoMute = (autoMuteReason != nil)
+        let hadAutoMute = FileManager.default.fileExists(atPath: autoMuteFile.path)
+        if shouldAutoMute && !hadAutoMute {
+            FileManager.default.createFile(atPath: autoMuteFile.path, contents: nil)
+            stopAllAudio()
+        } else if !shouldAutoMute && hadAutoMute {
+            try? FileManager.default.removeItem(at: autoMuteFile)
         }
     }
 
-    // MARK: - Persistence & HTTP Helpers
+    // MARK: - Prefs & HTTP
+
+    private func loadPrefs() {
+        guard let data = try? Data(contentsOf: prefsFile),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let v = obj["auto_mute_mic"] as? Bool { prefAutoMuteMic = v }
+        if let v = obj["pause_on_unplug"] as? Bool { prefPauseOnUnplug = v }
+        if let v = obj["auto_mute_dnd"] as? Bool { prefAutoMuteDND = v }
+        if let u = obj["output_uid"] as? String, !u.isEmpty { selectedOutputUID = u }
+    }
+
+    private func savePrefs() {
+        let obj: [String: Any] = [
+            "auto_mute_mic": prefAutoMuteMic,
+            "pause_on_unplug": prefPauseOnUnplug,
+            "auto_mute_dnd": prefAutoMuteDND,
+            "output_uid": selectedOutputUID ?? "",
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
+            try? data.write(to: prefsFile)
+        }
+    }
+
+    private func applySavedOutputDevice() {
+        guard let uid = selectedOutputUID else {
+            audioPlayer.setOutputDevice(nil)
+            return
+        }
+        if let dev = listOutputDevices().first(where: { $0.uid == uid }) {
+            audioPlayer.setOutputDevice(dev.id)
+        } else {
+            audioPlayer.setOutputDevice(nil)
+        }
+    }
 
     private func readVolume() -> Double {
         if let raw = try? String(contentsOf: volumeFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -147,6 +546,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private func writeVolume(_ v: Double) {
         let clamped = min(max(v, 0.05), 1.0)
         try? String(format: "%.2f\n", clamped).write(to: volumeFile, atomically: true, encoding: .utf8)
+        audioPlayer.setVolume(Float(clamped))
     }
 
     private func postJSON(_ path: String, body: [String: Any], completion: (([String: Any]?) -> Void)? = nil) {
@@ -166,33 +566,30 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     private func stopAllAudio() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.audioPlayer.fadeOutAndStop()
+        }
         postJSON("/stop-audio", body: [:])
         runShell("/usr/bin/pkill -f 'afplay.*sounds' >/dev/null 2>&1 || true")
     }
 
-    // MARK: - Custom Slider Menu Items
+    // MARK: - Menu Helpers
 
     private func makeSliderMenuItem(
-        title: String,
-        value: Double,
-        minVal: Double,
-        maxVal: Double,
-        action: Selector
+        title: String, value: Double, minVal: Double, maxVal: Double, action: Selector
     ) -> (NSMenuItem, NSTextField, NSSlider) {
         let item = NSMenuItem()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 230, height: 44))
-
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 236, height: 44))
         let lbl = NSTextField(labelWithString: title)
         lbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         lbl.textColor = .secondaryLabelColor
-        lbl.frame = NSRect(x: 16, y: 23, width: 198, height: 15)
+        lbl.frame = NSRect(x: 16, y: 23, width: 204, height: 15)
         container.addSubview(lbl)
 
         let sld = NSSlider(value: value, minValue: minVal, maxValue: maxVal, target: self, action: action)
         sld.isContinuous = true
-        sld.frame = NSRect(x: 16, y: 3, width: 198, height: 20)
+        sld.frame = NSRect(x: 16, y: 3, width: 204, height: 20)
         container.addSubview(sld)
-
         item.view = container
         return (item, lbl, sld)
     }
@@ -200,6 +597,17 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     // MARK: - App Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        loadPrefs()
+        lastDefaultWasExternal = defaultOutputIsExternal()
+        audioPlayer.setVolume(Float(readVolume()))
+        applySavedOutputDevice()
+        audioPlayer.onStateChange = { [weak self] _ in
+            self?.updateAnimationTimer()
+            self?.refreshIconAndLabels()
+        }
+        audioServer = LocalAudioServer(player: audioPlayer)
+        audioServer.start(port: 7275)
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -215,15 +623,13 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         let (volItem, vLbl, vSld) = makeSliderMenuItem(
             title: "Volume: 65%", value: readVolume(), minVal: 0.05, maxVal: 1.0, action: #selector(volumeChanged(_:))
         )
-        volumeLabel = vLbl
-        volumeSlider = vSld
+        volumeLabel = vLbl; volumeSlider = vSld
         menu.addItem(volItem)
 
         let (cohItem, cLbl, cSld) = makeSliderMenuItem(
             title: "Voice Cohesion: 45%", value: currentCohesion, minVal: 0.0, maxVal: 0.85, action: #selector(cohesionChanged(_:))
         )
-        cohesionLabel = cLbl
-        cohesionSlider = cSld
+        cohesionLabel = cLbl; cohesionSlider = cSld
         menu.addItem(cohItem)
 
         menu.addItem(NSMenuItem.separator())
@@ -233,42 +639,64 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         let modeSub = NSMenu()
         for (key, label) in [("mosaic", "Liquid Mosaic"), ("choir", "Warm Choir"), ("solo", "Solo Voice")] {
             let mi = NSMenuItem(title: label, action: #selector(selectMode(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.representedObject = key
-            modeSub.addItem(mi)
-            modeItems[key] = mi
+            mi.target = self; mi.representedObject = key
+            modeSub.addItem(mi); modeItems[key] = mi
         }
         modeParent.submenu = modeSub
         menu.addItem(modeParent)
+
+        // Saved Voice Clusters submenu
+        let clustParent = NSMenuItem(title: "Voice Clusters", action: nil, keyEquivalent: "")
+        clustersMenu = NSMenu()
+        clustParent.submenu = clustersMenu
+        menu.addItem(clustParent)
+
+        // Audio Output Device submenu
+        let outParent = NSMenuItem(title: "Audio Output", action: nil, keyEquivalent: "")
+        outputMenu = NSMenu()
+        outParent.submenu = outputMenu
+        menu.addItem(outParent)
 
         // Options submenu
         let optParent = NSMenuItem(title: "Options", action: nil, keyEquivalent: "")
         let optSub = NSMenu()
 
         autoMuteMicItem = NSMenuItem(title: "Auto-Mute on Active Mic", action: #selector(toggleAutoMuteMic), keyEquivalent: "")
-        autoMuteMicItem.target = self
-        optSub.addItem(autoMuteMicItem)
+        autoMuteMicItem.target = self; optSub.addItem(autoMuteMicItem)
 
-        chimeItem = NSMenuItem(title: "Instant Onset Chime", action: #selector(toggleInstantChime), keyEquivalent: "")
-        chimeItem.target = self
-        optSub.addItem(chimeItem)
+        unplugPauseItem = NSMenuItem(title: "Pause if Headphones Unplug", action: #selector(toggleUnplugPause), keyEquivalent: "")
+        unplugPauseItem.target = self; optSub.addItem(unplugPauseItem)
 
-        queueItem = NSMenuItem(title: "Queue Overlapping Turns", action: #selector(toggleQueuePlayback), keyEquivalent: "")
-        queueItem.target = self
-        optSub.addItem(queueItem)
+        dndMuteItem = NSMenuItem(title: "Auto-Mute in Focus / DND", action: #selector(toggleDNDMute), keyEquivalent: "")
+        dndMuteItem.target = self; optSub.addItem(dndMuteItem)
 
         optSub.addItem(NSMenuItem.separator())
+
+        chimeItem = NSMenuItem(title: "Instant Onset Chime", action: #selector(toggleInstantChime), keyEquivalent: "")
+        chimeItem.target = self; optSub.addItem(chimeItem)
+
+        queueItem = NSMenuItem(title: "Queue Overlapping Turns", action: #selector(toggleQueuePlayback), keyEquivalent: "")
+        queueItem.target = self; optSub.addItem(queueItem)
+
+        pipelineItem = NSMenuItem(title: "Pipeline Sentences (Faster Start)", action: #selector(togglePipeline), keyEquivalent: "")
+        pipelineItem.target = self; optSub.addItem(pipelineItem)
+
         let minDurParent = NSMenuItem(title: "Speak on Turns ≥", action: nil, keyEquivalent: "")
         let minDurSub = NSMenu()
         for (sec, lbl) in [(0.0, "All turns"), (8.0, "8 seconds"), (20.0, "20 seconds")] {
             let di = NSMenuItem(title: lbl, action: #selector(selectMinTurn(_:)), keyEquivalent: "")
-            di.target = self
-            di.representedObject = sec
-            minDurSub.addItem(di)
-            minDurItems[sec] = di
+            di.target = self; di.representedObject = sec
+            minDurSub.addItem(di); minDurItems[sec] = di
         }
         minDurParent.submenu = minDurSub
         optSub.addItem(minDurParent)
+
+        optSub.addItem(NSMenuItem.separator())
+        let editCall = NSMenuItem(title: "Edit Callsign…", action: #selector(editCallsign), keyEquivalent: "")
+        editCall.target = self; optSub.addItem(editCall)
+
+        let editSamp = NSMenuItem(title: "Edit Sampling (min_p / temp)…", action: #selector(editSampling), keyEquivalent: "")
+        editSamp.target = self; optSub.addItem(editSamp)
 
         optParent.submenu = optSub
         menu.addItem(optParent)
@@ -300,28 +728,51 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         menu.addItem(quitItem)
 
         statusItem.menu = menu
-        syncAutoMuteState()
+        syncSafetyGuards()
         refreshIconAndLabels()
         pollDaemonHealth()
         pollHistory()
 
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            self?.syncAutoMuteState()
-            self?.refreshIconAndLabels()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            self?.syncSafetyGuards()
             self?.pollDaemonHealth()
+            self?.refreshIconAndLabels()
         }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        syncAutoMuteState()
+        syncSafetyGuards()
+        rebuildOutputMenu()
+        rebuildClustersMenu()
         refreshIconAndLabels()
         pollDaemonHealth()
         pollHistory()
     }
 
-    // MARK: - Bespoke Multiplicity Rosette Icon
+    // MARK: - Animated Bespoke Multiplicity Rosette
 
-    private func makeMenuBarIcon(muted: Bool) -> NSImage {
+    private func updateAnimationTimer() {
+        if isAnimated {
+            if animTimer == nil {
+                animTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.animPhase += 0.14
+                    if let btn = self.statusItem.button {
+                        btn.image = self.makeMenuBarIcon(muted: self.isEffectivelyMuted, phase: self.animPhase)
+                    }
+                }
+            }
+        } else if let t = animTimer {
+            t.invalidate()
+            animTimer = nil
+            animPhase = 0.0
+            if let btn = statusItem.button {
+                btn.image = makeMenuBarIcon(muted: isEffectivelyMuted, phase: 0.0)
+            }
+        }
+    }
+
+    private func makeMenuBarIcon(muted: Bool, phase: CGFloat = 0.0) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
@@ -336,19 +787,21 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             color.setStroke()
             color.setFill()
 
+            let rotOffset = muted ? 0.0 : Double(phase) * 18.0
+            let pulse: CGFloat = muted ? 1.0 : (1.0 + 0.12 * sin(phase * 1.4))
             let rx: CGFloat = 7.3
             let ry: CGFloat = 2.85
             for deg in [0.0, 60.0, 120.0] {
                 ctx.saveGState()
                 ctx.translateBy(x: cx, y: cy)
-                ctx.rotate(by: CGFloat(deg * .pi / 180.0))
+                ctx.rotate(by: CGFloat((deg + rotOffset) * .pi / 180.0))
                 let orbit = CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2)
                 ctx.setLineWidth(muted ? 1.05 : 1.25)
                 ctx.strokeEllipse(in: orbit)
                 ctx.restoreGState()
             }
 
-            let coreR: CGFloat = 2.2
+            let coreR: CGFloat = 2.2 * pulse
             let coreRect = CGRect(x: cx - coreR, y: cy - coreR, width: coreR * 2, height: coreR * 2)
             if muted {
                 ctx.setLineWidth(1.1)
@@ -373,28 +826,39 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private func refreshIconAndLabels() {
         let manual = isManuallyMuted
         let effective = isEffectivelyMuted
+        updateAnimationTimer()
 
-        if let button = statusItem.button {
-            button.image = makeMenuBarIcon(muted: effective)
+        if let button = statusItem.button, animTimer == nil {
+            button.image = makeMenuBarIcon(muted: effective, phase: 0.0)
             button.title = ""
+        }
+        if let button = statusItem.button {
             if manual {
-                button.toolTip = "Multiplicity: Muted (click to enable)"
-            } else if micActive && isAutoMuteEnabled {
-                button.toolTip = "Multiplicity: Auto-Muted while microphone is active"
+                button.toolTip = "Multiplicity: Muted"
+            } else if let reason = autoMuteReason {
+                button.toolTip = "Multiplicity: Auto-Muted (\(reason))"
             } else {
-                button.toolTip = "Multiplicity: Active (click to mute)"
+                button.toolTip = "Multiplicity: Active (\(currentCallsign))"
             }
         }
 
         if manual {
             statusHeaderItem.title = "Multiplicity: Muted"
-        } else if micActive && isAutoMuteEnabled {
-            statusHeaderItem.title = "Multiplicity: Auto-Muted (Mic Active)"
+        } else if let reason = autoMuteReason {
+            statusHeaderItem.title = "Multiplicity: Paused (\(reason))"
+        } else if audioPlayer.isPlaying || daemonActivity == "speaking" {
+            statusHeaderItem.title = "Multiplicity: Speaking…"
+        } else if daemonActivity == "synthesizing" {
+            statusHeaderItem.title = "Multiplicity: Synthesizing…"
         } else {
-            statusHeaderItem.title = "Multiplicity: Active"
+            statusHeaderItem.title = "Multiplicity: Active (\(currentCallsign))"
         }
 
-        toggleSoundItem.title = manual ? "Turn Sound On" : "Mute Sound"
+        if unpluggedPaused && !manual {
+            toggleSoundItem.title = "Resume on Speakers"
+        } else {
+            toggleSoundItem.title = manual ? "Turn Sound On" : "Mute Sound"
+        }
 
         let vol = readVolume()
         volumeSlider.doubleValue = vol
@@ -410,11 +874,15 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             item.isEnabled = daemonUp
         }
 
-        autoMuteMicItem.state = isAutoMuteEnabled ? .on : .off
+        autoMuteMicItem.state = prefAutoMuteMic ? .on : .off
+        unplugPauseItem.state = prefPauseOnUnplug ? .on : .off
+        dndMuteItem.state = prefAutoMuteDND ? .on : .off
         chimeItem.state = instantChime ? .on : .off
         chimeItem.isEnabled = daemonUp
         queueItem.state = queuePlayback ? .on : .off
         queueItem.isEnabled = daemonUp
+        pipelineItem.state = pipelineSentences ? .on : .off
+        pipelineItem.isEnabled = daemonUp
 
         for (sec, item) in minDurItems {
             item.state = (abs(sec - minTurnSeconds) < 0.5) ? .on : .off
@@ -435,6 +903,52 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         }
     }
 
+    private func rebuildOutputMenu() {
+        outputMenu.removeAllItems()
+        let defItem = NSMenuItem(title: "System Default", action: #selector(selectOutputDevice(_:)), keyEquivalent: "")
+        defItem.target = self
+        defItem.representedObject = ""
+        defItem.state = (selectedOutputUID == nil) ? .on : .off
+        outputMenu.addItem(defItem)
+        outputMenu.addItem(NSMenuItem.separator())
+
+        for dev in listOutputDevices() {
+            let item = NSMenuItem(title: dev.name, action: #selector(selectOutputDevice(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = dev.uid
+            item.state = (selectedOutputUID == dev.uid) ? .on : .off
+            outputMenu.addItem(item)
+        }
+    }
+
+    private func rebuildClustersMenu() {
+        clustersMenu.removeAllItems()
+        let freeItem = NSMenuItem(title: "Free Manifold (All \(manifoldCount > 0 ? manifoldCount : 72))", action: #selector(selectCluster(_:)), keyEquivalent: "")
+        freeItem.target = self
+        freeItem.representedObject = ""
+        freeItem.state = (activeCluster == nil) ? .on : .off
+        freeItem.isEnabled = daemonUp
+        clustersMenu.addItem(freeItem)
+
+        if !savedClusters.isEmpty {
+            clustersMenu.addItem(NSMenuItem.separator())
+            for name in savedClusters {
+                let ci = NSMenuItem(title: name, action: #selector(selectCluster(_:)), keyEquivalent: "")
+                ci.target = self
+                ci.representedObject = name
+                ci.state = (activeCluster == name) ? .on : .off
+                ci.isEnabled = daemonUp
+                clustersMenu.addItem(ci)
+            }
+        }
+
+        clustersMenu.addItem(NSMenuItem.separator())
+        let saveItem = NSMenuItem(title: "Save Current Voice Cluster…", action: #selector(saveCurrentCluster), keyEquivalent: "")
+        saveItem.target = self
+        saveItem.isEnabled = daemonUp
+        clustersMenu.addItem(saveItem)
+    }
+
     private func rebuildRecentMenu() {
         recentMenu.removeAllItems()
         if recentEntries.isEmpty {
@@ -443,23 +957,19 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             recentMenu.addItem(empty)
             return
         }
-
         for entry in recentEntries.reversed().prefix(8) {
             let ts = (entry["ts"] as? String) ?? ""
             let txt = (entry["text"] as? String) ?? ""
             let wav = (entry["wav"] as? String) ?? ""
             let shortTxt = txt.count > 46 ? String(txt.prefix(45)) + "…" : txt
             let item = NSMenuItem(title: "[\(ts)] \(shortTxt)", action: #selector(replayLine(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = wav
+            item.target = self; item.representedObject = wav
             item.isEnabled = !wav.isEmpty && daemonUp
             recentMenu.addItem(item)
         }
-
         recentMenu.addItem(NSMenuItem.separator())
         let pinLast = NSMenuItem(title: "Pin Most Recent Line to Custom", action: #selector(pinLastLine), keyEquivalent: "")
-        pinLast.target = self
-        pinLast.isEnabled = daemonUp
+        pinLast.target = self; pinLast.isEnabled = daemonUp
         recentMenu.addItem(pinLast)
     }
 
@@ -472,23 +982,34 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
             var ok = false
             var count = 0
+            var act = "idle"
             var cfg: [String: Any]?
+            var clusters: [String] = []
             if let http = resp as? HTTPURLResponse, http.statusCode == 200, let data = data,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 ok = true
                 count = (obj["manifold_voices"] as? Int) ?? 0
+                act = (obj["activity"] as? String) ?? "idle"
                 cfg = obj["config"] as? [String: Any]
+                clusters = (obj["clusters"] as? [String]) ?? []
             }
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.daemonUp = ok
                 self.manifoldCount = count
+                self.daemonActivity = act
+                self.savedClusters = clusters
                 if let cfg = cfg {
                     if let m = cfg["mode"] as? String { self.currentMode = m }
                     if let c = cfg["cohesion"] as? Double { self.currentCohesion = c }
+                    if let cs = cfg["callsign"] as? String { self.currentCallsign = cs }
+                    if let t = cfg["temp"] as? Double { self.currentTemp = t }
+                    if let mp = cfg["min_p"] as? Double { self.currentMinP = mp }
                     if let ch = cfg["instant_chime"] as? Bool { self.instantChime = ch }
                     if let q = cfg["queue_playback"] as? Bool { self.queuePlayback = q }
+                    if let ps = cfg["pipeline_sentences"] as? Bool { self.pipelineSentences = ps }
                     if let md = cfg["min_turn_seconds"] as? Double { self.minTurnSeconds = md }
+                    self.activeCluster = cfg["active_cluster"] as? String
                 }
                 self.refreshIconAndLabels()
             }
@@ -527,34 +1048,101 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     @objc private func selectMode(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
-        currentMode = key
-        refreshIconAndLabels()
+        currentMode = key; refreshIconAndLabels()
         postJSON("/config", body: ["mode": key])
     }
 
-    @objc private func toggleAutoMuteMic() {
-        let next = !isAutoMuteEnabled
-        try? (next ? "1\n" : "0\n").write(to: autoMutePrefFile, atomically: true, encoding: .utf8)
-        syncAutoMuteState()
-        refreshIconAndLabels()
+    @objc private func selectOutputDevice(_ sender: NSMenuItem) {
+        let uid = (sender.representedObject as? String) ?? ""
+        selectedOutputUID = uid.isEmpty ? nil : uid
+        savePrefs()
+        applySavedOutputDevice()
+        rebuildOutputMenu()
     }
 
-    @objc private func toggleInstantChime() {
-        instantChime.toggle()
-        refreshIconAndLabels()
-        postJSON("/config", body: ["instant_chime": instantChime])
+    @objc private func selectCluster(_ sender: NSMenuItem) {
+        let name = (sender.representedObject as? String) ?? ""
+        activeCluster = name.isEmpty ? nil : name
+        postJSON("/config", body: ["active_cluster": name.isEmpty ? NSNull() : name])
+        rebuildClustersMenu()
     }
 
-    @objc private func toggleQueuePlayback() {
-        queuePlayback.toggle()
-        refreshIconAndLabels()
-        postJSON("/config", body: ["queue_playback": queuePlayback])
+    @objc private func saveCurrentCluster() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Save Current Voice Cluster"
+        alert.informativeText = "Name this voice manifold neighborhood to reuse it later:"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "e.g. Warm Evening Alto"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            postJSON("/save-cluster", body: ["name": name]) { [weak self] _ in
+                self?.pollDaemonHealth()
+            }
+        }
     }
+
+    @objc private func editCallsign() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Edit Partner Callsign"
+        alert.informativeText = "Name used by Multiplicity when handing control back:"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.stringValue = currentCallsign
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            let cs = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cs.isEmpty {
+                currentCallsign = cs
+                postJSON("/config", body: ["callsign": cs])
+                refreshIconAndLabels()
+            }
+        }
+    }
+
+    @objc private func editSampling() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "LLM Sampling Parameters"
+        alert.informativeText = "Pure min-p sampling (top_p = 1.0, no repetition penalty):"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 58))
+        let l1 = NSTextField(labelWithString: "min_p:")
+        l1.frame = NSRect(x: 0, y: 34, width: 65, height: 20); box.addSubview(l1)
+        let f1 = NSTextField(frame: NSRect(x: 70, y: 32, width: 160, height: 22))
+        f1.stringValue = String(format: "%.2f", currentMinP); box.addSubview(f1)
+
+        let l2 = NSTextField(labelWithString: "temp:")
+        l2.frame = NSRect(x: 0, y: 6, width: 65, height: 20); box.addSubview(l2)
+        let f2 = NSTextField(frame: NSRect(x: 70, y: 4, width: 160, height: 22))
+        f2.stringValue = String(format: "%.2f", currentTemp); box.addSubview(f2)
+
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            var patch: [String: Any] = [:]
+            if let mp = Double(f1.stringValue) { currentMinP = mp; patch["min_p"] = mp }
+            if let tp = Double(f2.stringValue) { currentTemp = tp; patch["temp"] = tp }
+            if !patch.isEmpty { postJSON("/config", body: patch) }
+        }
+    }
+
+    @objc private func toggleAutoMuteMic() { prefAutoMuteMic.toggle(); savePrefs(); syncSafetyGuards(); refreshIconAndLabels() }
+    @objc private func toggleUnplugPause() { prefPauseOnUnplug.toggle(); if !prefPauseOnUnplug { unpluggedPaused = false }; savePrefs(); syncSafetyGuards(); refreshIconAndLabels() }
+    @objc private func toggleDNDMute() { prefAutoMuteDND.toggle(); savePrefs(); syncSafetyGuards(); refreshIconAndLabels() }
+
+    @objc private func toggleInstantChime() { instantChime.toggle(); refreshIconAndLabels(); postJSON("/config", body: ["instant_chime": instantChime]) }
+    @objc private func toggleQueuePlayback() { queuePlayback.toggle(); refreshIconAndLabels(); postJSON("/config", body: ["queue_playback": queuePlayback]) }
+    @objc private func togglePipeline() { pipelineSentences.toggle(); refreshIconAndLabels(); postJSON("/config", body: ["pipeline_sentences": pipelineSentences]) }
 
     @objc private func selectMinTurn(_ sender: NSMenuItem) {
         guard let sec = sender.representedObject as? Double else { return }
-        minTurnSeconds = sec
-        refreshIconAndLabels()
+        minTurnSeconds = sec; refreshIconAndLabels()
         postJSON("/config", body: ["min_turn_seconds": sec])
     }
 
@@ -563,11 +1151,15 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         postJSON("/replay", body: ["wav": wav, "volume": String(format: "%.2f", readVolume())])
     }
 
-    @objc private func pinLastLine() {
-        postJSON("/pin", body: [:])
-    }
+    @objc private func pinLastLine() { postJSON("/pin", body: [:]) }
 
     @objc private func toggleSound() {
+        if unpluggedPaused && !isManuallyMuted {
+            unpluggedPaused = false
+            syncSafetyGuards()
+            refreshIconAndLabels()
+            return
+        }
         if isManuallyMuted {
             try? FileManager.default.removeItem(at: muteFile)
         } else {
@@ -593,9 +1185,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             }
         }
         refreshIconAndLabels()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.pollDaemonHealth()
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.pollDaemonHealth() }
     }
 
     @objc private func testVoice() {
@@ -603,8 +1193,8 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         synthesizingTest = true
         refreshIconAndLabels()
         postJSON("/say", body: [
-            "text": "Audio channel active. Control returns to Origin.",
-            "telemetry": ["turn_type": "substantial", "needs_decision": false],
+            "text": "Audio channel active. Control returns to \(currentCallsign).",
+            "telemetry": ["turn_type": "substantial", "needs_decision": false, "outcome": "success"],
             "volume": String(format: "%.2f", readVolume()),
             "play": true,
         ]) { [weak self] _ in

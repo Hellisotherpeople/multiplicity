@@ -63,8 +63,9 @@ def is_muted() -> bool:
     return MODE == "off" or MUTE_FILE.exists() or AUTO_MUTE_FILE.exists()
 
 
-def play_instant_chime(open_question: bool, volume: str) -> None:
-    chime = CHIMES_DIR / ("chime_open.wav" if open_question else "chime_done.wav")
+def play_instant_chime(outcome: str, volume: str) -> None:
+    fname = "chime_fail.wav" if outcome == "failure" else ("chime_open.wav" if outcome == "open" else "chime_done.wav")
+    chime = CHIMES_DIR / fname
     if chime.exists():
         try:
             subprocess.Popen(
@@ -161,6 +162,31 @@ def _parse_iso_ts(val: object) -> float | None:
         return None
 
 
+def _has_tool_error(content: object) -> bool:
+    """Detect whether a user tool_result message reported an execution error or non-zero exit."""
+    if not isinstance(content, list):
+        return False
+    for b in content:
+        if not isinstance(b, dict) or b.get("type") != "tool_result":
+            continue
+        if b.get("is_error") is True:
+            return True
+        c = str(b.get("content", ""))
+        if re.search(r"\bExit code [1-9]\d*\b|FAILED\b", c):
+            return True
+    return False
+
+
+def _text_signals_failure(text: str) -> bool:
+    t = text.lower()
+    return bool(
+        re.search(
+            r"\b(tests? failed|build failed|compilation failed|syntaxerror|traceback|could not complete|aborted with error)\b",
+            t,
+        )
+    )
+
+
 def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     project = ""
     cwd = hook_payload.get("cwd")
@@ -175,6 +201,8 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     edit_calls = 0
     parallel_max = 0
     asked_user = False
+    last_tool_errored = False
+    saw_tool_result = False
     end_ts: float | None = None
     start_ts: float | None = None
 
@@ -218,6 +246,12 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
                         raw_assistant = txt
                         last_assistant = _strip_noise(txt)[:700]
                 elif role == "user":
+                    # Check the most recent tool_result (reversed scan = first one we encounter)
+                    if not saw_tool_result and isinstance(content, list) and any(
+                        isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+                    ):
+                        saw_tool_result = True
+                        last_tool_errored = _has_tool_error(content)
                     if txt:
                         last_user = _strip_noise(txt)[:450]
                         if ts is not None:
@@ -231,6 +265,8 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
         last_assistant = _strip_noise(raw_assistant)[:700]
 
     needs_decision = asked_user or _ends_with_question(raw_assistant)
+    is_failure = last_tool_errored or _text_signals_failure(raw_assistant)
+    outcome = "failure" if is_failure else ("open" if needs_decision else "success")
     assistant_chars = len(raw_assistant)
     turn_seconds = max(0.0, round(end_ts - start_ts, 2)) if (start_ts is not None and end_ts is not None) else None
 
@@ -243,6 +279,7 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
 
     telemetry: dict[str, Any] = {
         "turn_type": turn_type,
+        "outcome": outcome,
         "tool_calls": tool_calls,
         "edit_calls": edit_calls,
         "parallel_max": parallel_max,
@@ -310,11 +347,12 @@ def main() -> int:
     cfg = load_config()
     want_chime = bool(cfg.get("instant_chime", True))
 
-    if event == "notification":
+    if event in ("notification", "stop_failure"):
+        outcome = "failure" if event == "stop_failure" else "open"
         if want_chime:
-            play_instant_chime(open_question=True, volume=vol)
+            play_instant_chime(outcome, volume=vol)
         project = Path(payload["cwd"]).name if isinstance(payload.get("cwd"), str) and payload.get("cwd") else ""
-        ntype = str(payload.get("notification_type") or payload.get("matcher") or "permission_prompt")
+        ntype = "failure" if event == "stop_failure" else str(payload.get("notification_type") or payload.get("matcher") or "permission_prompt")
         post_json(
             "/notify",
             {"notification_type": ntype, "project": project, "play": True, "volume": vol},
@@ -325,18 +363,18 @@ def main() -> int:
 
     ctx = extract_turn_context(payload)
     telem = ctx["telemetry"]
-    open_q = bool(telem.get("needs_decision", False))
+    outcome = str(telem.get("outcome", "success"))
 
     # Minimum turn duration threshold: if configured > 0 and turn was shorter, play only the soft chime
     min_secs = float(cfg.get("min_turn_seconds", 0.0) or 0.0)
     t_secs = telem.get("turn_seconds")
     if min_secs > 0.0 and isinstance(t_secs, (int, float)) and t_secs < min_secs:
-        play_instant_chime(open_question=open_q, volume=vol)
+        play_instant_chime(outcome, volume=vol)
         return 0
 
     if not force_static and MODE == "auto" and random.random() <= DYNAMIC_RATIO:
         if want_chime:
-            play_instant_chime(open_question=open_q, volume=vol)
+            play_instant_chime(outcome, volume=vol)
         ctx["play"] = True
         ctx["volume"] = vol
         if VOICE_FILTER and VOICE_FILTER != "auto":

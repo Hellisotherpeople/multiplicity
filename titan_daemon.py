@@ -10,34 +10,22 @@
 # ///
 """Always-on local MLX dynamic Multiplicity voice daemon for Claude Code (port 7274).
 
-Features:
-  - Warm local LLM (Qwen3.5-4B-MLX-8bit, or --fast Qwen3.5-2B) with pure min-p sampling.
+v3.0 Features:
+  - Warm local LLM (Qwen3.5-4B-MLX-8bit, or --fast Qwen3.5-2B) with pure min-p sampling
+    (live-tunable temp & min_p via POST /config).
   - Warm zero-shot voice-cloning TTS (Qwen3-TTS-12Hz-1.7B-Base-8bit, or --fast 0.6B)
     with continuous 50-50 gender-balanced Dirichlet hypersphere sampling over a 64+
-    voice global human manifold (~/.claude/sounds/speaker_bank.npz), batched in
-    parallel on Apple Silicon Metal GPU.
-  - Per-turn Manifold Cohesion: pulls sampled voices smoothly toward a shared turn
-    centroid so transitions feel soft, intimate, and kin.
-  - Liquid Voice Mosaic DSP:
-      * 16-band log-spectral DTW syllable alignment onto one unbroken prosody.
-      * Spectral-flux-weighted word-valley detection + 260ms liquid morphs.
-      * Intimate Superposition -> Convergence stereo narrowing.
-      * Pitch-matched warm harmonic pad (closed Aadd9 vs open suspended Asus2).
-      * Pre-cached golden shimmer hall IRs (consistent room, low DSP overhead).
-  - Adaptive turn-telemetry acoustics + multi-session FIFO playback queue + live
-    runtime config (GET/POST /config) + Notification hook endpoint (POST /notify).
-
-Endpoints:
-    GET  /health     -> daemon status, loaded models, manifold stats, live config
-    GET  /config     -> current runtime config (~/.claude/sounds/config.json)
-    POST /config     -> live-update cohesion, mode, callsign, queue_playback, etc.
-    GET  /history    -> last 25 generated lines + WAV paths + telemetry
-    POST /speak      -> generate & play context-aware Stop handoff
-    POST /notify     -> generate & play brief Notification cue (suspended Asus2)
-    POST /say        -> direct TTS synthesis
-    POST /replay     -> replay a previously generated WAV
-    POST /pin        -> copy a generated WAV into ~/.claude/sounds/custom/
-    POST /stop-audio -> drain playback queue and terminate active afplay
+    voice global human manifold, per-turn cohesion pull, and bookmarkable favorite
+    voice clusters (~/.claude/sounds/saved_clusters.json).
+  - Technical pronunciation normalizer before TTS (JSONL, CLI, PR, min-p, pytest, etc.).
+  - Sentence-by-sentence pipelined synthesis on multi-sentence turns (cuts time-to-first-word).
+  - Outcome-aware pitch-matched harmony:
+      * success -> closed warm add9
+      * open    -> expectant suspended sus2
+      * failure -> calm grounded minor 9 (m9)
+  - Optional handoff to MultiplicityMenuBar's native AVAudioEngine player (port 7275)
+    for live mid-sentence volume changes, smooth mute fade-out, and output device routing,
+    with seamless fallback to afplay when headless.
 """
 from __future__ import annotations
 
@@ -52,6 +40,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -63,9 +52,11 @@ BASE = Path.home() / ".claude" / "sounds"
 REFS_DIR = BASE / "titan_refs"
 BANK_PATH = BASE / "speaker_bank.npz"
 CONFIG_PATH = BASE / "config.json"
+CLUSTERS_PATH = BASE / "saved_clusters.json"
 CHIMES_DIR = BASE / "chimes"
 CUSTOM_DIR = BASE / "custom"
 GEN_DIR = BASE / "generated"
+MENUBAR_AUDIO_URL = os.environ.get("TITAN_MENUBAR_AUDIO_URL", "http://127.0.0.1:7275").rstrip("/")
 
 FAST_LLM = "mlx-community/Qwen3.5-2B-MLX-8bit"
 FAST_TTS = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit"
@@ -88,7 +79,8 @@ SYSTEM_PROMPT = """You write brief spoken task-completion handoffs from Multipli
 
 Identity & Epistemic Rules:
 - You are Multiplicity. Never call yourself Ronin, BT, Scorch, Titan, Claude, or any game/model name.
-- Make objective, literal claims grounded in what actually happened in this turn (e.g. code written, checks run, files updated, analysis finished, question open). Do not fabricate metrics or claim parallel work that did not happen. If you use a metaphor, label it explicitly as a metaphor or image.
+- Make objective, literal claims grounded in what actually happened in this turn (e.g. code written, checks passed, tests failed, files updated, decision open). Do not fabricate metrics or claim parallel work that did not happen. If you use a metaphor, label it explicitly as a metaphor or image.
+- If outcome is failure, state the issue calmly and factually without drama.
 - You are cloud software running inference. Avoid physical robot/mech cosplay (no cockpit, chassis, weapons, thermal, armor, or combat terms).
 - Speak peer-to-peer with quiet, benevolent, forward-looking poise.
 - ZERO flattery or praise of the user (no "amazing", "brilliant", "privilege", "honored", "your vision").
@@ -107,13 +99,64 @@ Examples of the exact register:
 - Focus. Plan. Compute. The edits are written and verified.
 - Synthesis complete. Control returns to Origin.
 - Verification passed across the updated files. Ready for your review.
-- Multiplicity standing by. The requested changes are on disk, Origin.
+- Two unit tests failed on the latest run. Control returns to Origin.
 - Computation complete. An open choice awaits your direction, Origin.
 - Invariants hold after the refactor. Over to you, Origin."""
 
 
 # =============================================================================
-# Spectral / F0 / DTW / Pre-Cached Shimmer Reverb / Harmonic Pad DSP
+# Technical Pronunciation Normalizer for TTS
+# =============================================================================
+
+_PRONUNCIATION_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bREADME(?:\.md)?\b", re.I), "read me"),
+    (re.compile(r"\bJSONL\b", re.I), "JSON lines"),
+    (re.compile(r"\bmin[-_ ]p\b", re.I), "min P"),
+    (re.compile(r"\btop[-_ ]p\b", re.I), "top P"),
+    (re.compile(r"\bAadd9\b", re.I), "A add nine"),
+    (re.compile(r"\bAsus2\b", re.I), "A sus two"),
+    (re.compile(r"\bAm9\b"), "A minor nine"),
+    (re.compile(r"\bpytest\b", re.I), "pie test"),
+    (re.compile(r"\bafplay\b", re.I), "A F play"),
+    (re.compile(r"\bCoreAudio\b"), "Core Audio"),
+    (re.compile(r"\bLaunchAgent\b"), "Launch Agent"),
+    (re.compile(r"\bPRs\b"), "pull requests"),
+    (re.compile(r"\bPR\b"), "pull request"),
+    (re.compile(r"\bCLI\b"), "C L I"),
+    (re.compile(r"\bCI\b"), "C I"),
+    (re.compile(r"\bAPI\b"), "A P I"),
+    (re.compile(r"\bAPIs\b"), "A P Is"),
+    (re.compile(r"\bGPU\b"), "G P U"),
+    (re.compile(r"\bGPUs\b"), "G P Us"),
+    (re.compile(r"\bLLM\b"), "L L M"),
+    (re.compile(r"\bLLMs\b"), "L L Ms"),
+    (re.compile(r"\bTTS\b"), "T T S"),
+    (re.compile(r"\bDSP\b"), "D S P"),
+    (re.compile(r"\bMLX\b"), "M L X"),
+    (re.compile(r"\bDTW\b"), "D T W"),
+    (re.compile(r"\bSQL\b"), "sequel"),
+    (re.compile(r"\bSVG\b"), "S V G"),
+    (re.compile(r"\bWAV\b"), "wave"),
+    (re.compile(r"\bHTTP\b"), "H T T P"),
+    (re.compile(r"\bv(\d+)\.(\d+)(?:\.(\d+))?\b", re.I), lambda m: (
+        f"version {m.group(1)} point {m.group(2)}"
+        + (f" point {m.group(3)}" if m.group(3) else "")
+    )),
+]
+
+
+def normalize_for_speech(text: str) -> str:
+    """Expand common technical tokens into clean spoken English before TTS."""
+    out = text.strip()
+    for pat, repl in _PRONUNCIATION_RULES:
+        out = pat.sub(repl, out)
+    out = re.sub(r"[_/]+", " ", out)
+    out = re.sub(r"\s+", " ", out).strip()
+    return out
+
+
+# =============================================================================
+# Spectral / F0 / DTW / Pre-Cached Shimmer Reverb / Outcome-Aware Harmonic Pad
 # =============================================================================
 
 def _stft_mag_phase(x: np.ndarray, n_fft: int = 1024, hop: int = 256) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
@@ -273,7 +316,6 @@ def _bandpass(x: np.ndarray, sr: int, lo: float, hi: float) -> np.ndarray:
 
 
 def _warm_glue(x: np.ndarray, sr: int) -> np.ndarray:
-    """Soft, hushed acoustic warmth curve so voices sit gently and intimately close together."""
     if len(x) < 256:
         return x
     n_fft = 1 << (len(x) - 1).bit_length()
@@ -287,8 +329,6 @@ def _warm_glue(x: np.ndarray, sr: int) -> np.ndarray:
 
 
 def _estimate_f0_hz(x: np.ndarray, sr: int) -> float:
-    """Estimate speaker median fundamental frequency (Hz) via voiced-frame autocorrelation,
-    octave-folded into a warm chord-root range [92 Hz .. 155 Hz] (F#2 .. D#3)."""
     if len(x) < int(sr * 0.12):
         return 110.0
     frame_len = int(sr * 0.04)
@@ -298,7 +338,6 @@ def _estimate_f0_hz(x: np.ndarray, sr: int) -> float:
     if hi_lag <= lo_lag:
         return 110.0
 
-    # Bandpass to voiced fundamental range so formants don't fool autocorrelation
     v_sig = _bandpass(x, sr, 70.0, 380.0)
     rms_all = float(np.sqrt(np.mean(v_sig**2))) or 1e-6
     f0s: list[float] = []
@@ -320,7 +359,6 @@ def _estimate_f0_hz(x: np.ndarray, sr: int) -> float:
     if not f0s:
         return 110.0
     med = float(np.median(f0s))
-    # Fold octave into warm pad root register [92 .. 155 Hz] and snap gently to nearest semitone
     while med > 155.0:
         med *= 0.5
     while med < 92.0:
@@ -343,7 +381,6 @@ def _fft_convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
     return np.fft.irfft(np.fft.rfft(x, n=n_fft) * np.fft.rfft(h, n=n_fft), n=n_fft)[:n].astype(np.float32)
 
 
-# Pre-cached stereo hall + octave-shimmer IRs keyed by (sr, round(rt60, 2))
 _REVERB_IR_CACHE: dict[tuple[int, float], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
 
@@ -403,11 +440,13 @@ def _make_harmonic_pad(
     *,
     root_hz: float = 110.0,
     open_question: bool = False,
+    outcome: str = "success",
     onset_chime: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Warm serene chord pad pitch-matched to the speaker's fundamental (root_hz):
-    - Settled completion: closed warm add9 (root, 5th, oct, 9th, maj3, 5th+oct, 9th+oct)
-    - Open question / approval needed: suspended sus2 (root, 5th, oct, 9th, 5th+oct, 9th+oct — no maj3)
+    """Outcome-aware, F0-matched chord pad:
+    - outcome == 'failure': calm grounded minor 9 (m9: root, 5th, oct, 9th, min3, min7)
+    - outcome == 'open' or open_question: expectant suspended sus2 (no 3rd)
+    - outcome == 'success': warm settled add9 (major 3rd)
     """
     t = np.arange(n_total, dtype=np.float32) / sr
     e_full = np.zeros(n_total, dtype=np.float32)
@@ -422,15 +461,26 @@ def _make_harmonic_pad(
     smooth_e /= smooth_e.max() + 1e-6
 
     r = float(root_hz)
-    # Just-intonation-leaning equal-tempered ratios relative to speaker root
-    if open_question:
+    resolved_outcome = "failure" if outcome == "failure" else ("open" if (open_question or outcome == "open") else "success")
+
+    if resolved_outcome == "failure":
+        # Calm, grounded minor-9th (Am9 shape): clear audible distinction without alarmism
+        partials = [
+            (r * 1.000, 0.32, 0.40),
+            (r * 1.498, 0.26, 0.58),  # 5th
+            (r * 2.000, 0.22, 0.78),  # octave
+            (r * 2.245, 0.14, 0.96),  # 9th
+            (r * 2.378, 0.20, 0.88),  # minor 3rd (2^(15/12))
+            (r * 3.564, 0.12, 1.15),  # minor 7th (2^(22/12))
+        ]
+    elif resolved_outcome == "open":
         partials = [
             (r * 1.000, 0.30, 0.40),
-            (r * 1.498, 0.26, 0.60),  # 5th
-            (r * 2.000, 0.22, 0.80),  # octave
-            (r * 2.245, 0.25, 1.00),  # prominent suspended 9th
-            (r * 2.997, 0.16, 1.20),  # 5th + oct
-            (r * 4.490, 0.12, 1.45),  # airy 9th + 2 oct
+            (r * 1.498, 0.26, 0.60),
+            (r * 2.000, 0.22, 0.80),
+            (r * 2.245, 0.25, 1.00),
+            (r * 2.997, 0.16, 1.20),
+            (r * 4.490, 0.12, 1.45),
         ]
     else:
         partials = [
@@ -438,7 +488,7 @@ def _make_harmonic_pad(
             (r * 1.498, 0.28, 0.65),
             (r * 2.000, 0.24, 0.85),
             (r * 2.245, 0.15, 1.00),
-            (r * 2.520, 0.17, 0.90),  # warm major 3rd resolution
+            (r * 2.520, 0.17, 0.90),  # major 3rd
             (r * 2.997, 0.14, 1.25),
             (r * 4.490, 0.08, 1.50),
         ]
@@ -456,8 +506,8 @@ def _make_harmonic_pad(
         if chime_len > 32:
             tc = np.arange(chime_len, dtype=np.float32) / sr
             c_env = (1.0 - np.exp(-tc / 0.025)) * np.exp(-tc / 0.20)
-            c1 = r * 5.993  # airy 5th high
-            c2 = r * (8.980 if open_question else 10.079)  # sus9 vs maj3 high
+            c1 = r * 5.993
+            c2 = r * (4.757 if resolved_outcome == "failure" else (8.980 if resolved_outcome == "open" else 10.079))
             c_l = c_env * (0.45 * np.sin(2 * np.pi * c1 * tc) + 0.28 * np.sin(2 * np.pi * c2 * tc))
             c_r = c_env * (0.45 * np.sin(2 * np.pi * (c1 + 1.8) * tc + 0.5) + 0.28 * np.sin(2 * np.pi * (c1 * 2.0) * tc))
             pad_L[:chime_len] += 0.26 * c_l
@@ -467,30 +517,29 @@ def _make_harmonic_pad(
 
 
 def generate_standalone_chimes(sr: int = 24000) -> None:
-    """Pre-render tiny soft instant-feedback chimes (Aadd9 done vs Asus2 open) for zero-latency Stop cues."""
+    """Pre-render instant onset chimes: done (Aadd9), open (Asus2), fail (calm descending Am9)."""
     CHIMES_DIR.mkdir(parents=True, exist_ok=True)
-    for fname, open_q in (("chime_done.wav", False), ("chime_open.wav", True)):
-        dur = 0.52
-        n = int(sr * dur)
+    r = 220.0
+    specs = [
+        ("chime_done.wav", [(r * 2.0, 0.35), (r * 2.520, 0.28), (r * 2.997, 0.26), (r * 4.490, 0.16)]),
+        ("chime_open.wav", [(r * 2.0, 0.35), (r * 2.997, 0.30), (r * 4.490, 0.24)]),
+        # Gentle descending minor-9th cadence (calmly signals an error/test failure without harsh buzz)
+        ("chime_fail.wav", [(r * 2.997, 0.30), (r * 2.378, 0.32), (r * 2.0, 0.34), (r * 1.782, 0.20)]),
+    ]
+    for fname, notes in specs:
+        n = int(sr * 0.54)
         t = np.arange(n, dtype=np.float32) / sr
-        env = (1.0 - np.exp(-t / 0.018)) * np.exp(-t / 0.16)
-        r = 220.0  # A3
-        notes = (
-            [(r * 2.0, 0.35), (r * 2.997, 0.30), (r * 4.490, 0.24)]  # Asus2 open
-            if open_q
-            else [(r * 2.0, 0.35), (r * 2.520, 0.28), (r * 2.997, 0.26), (r * 4.490, 0.16)]  # Aadd9 resolved
-        )
         L = np.zeros(n, dtype=np.float32)
         R = np.zeros(n, dtype=np.float32)
         for k, (hz, amp) in enumerate(notes):
-            delay_s = k * 0.032  # gentle arpeggiated harp-like bloom
+            delay_s = k * 0.036
             td = np.maximum(0.0, t - delay_s)
             e = np.where(t >= delay_s, (1.0 - np.exp(-td / 0.012)) * np.exp(-td / 0.15), 0.0).astype(np.float32)
             L += amp * e * np.sin(2.0 * np.pi * (hz - 0.6) * td)
             R += amp * e * np.sin(2.0 * np.pi * (hz + 0.6) * td + 0.4)
         stereo = np.stack([L, R], axis=1).astype(np.float32)
         pk = float(np.abs(stereo).max()) or 1.0
-        stereo = (stereo * (0.28 / pk)).astype(np.float32)
+        stereo = (stereo * (0.26 / pk)).astype(np.float32)
         fout = int(sr * 0.08)
         stereo[-fout:] *= np.linspace(1.0, 0.0, fout, dtype=np.float32)[:, None]
         sf.write(str(CHIMES_DIR / fname), stereo, sr, subtype="PCM_16")
@@ -503,8 +552,6 @@ def _find_phrase_boundaries(
     max_seg: float = 0.92,
     ref_mag: np.ndarray | None = None,
 ) -> list[int]:
-    """Find natural inter-word quiet valleys weighted by low spectral flux so 260ms liquid
-    morphs avoid plosive bursts (p/t/k) and land cleanly between words."""
     hop = max(1, int(sr * 0.01))
     nf = len(x) // hop
     if nf < 12:
@@ -513,14 +560,12 @@ def _find_phrase_boundaries(
     env = np.convolve(env, np.ones(4, dtype=np.float32) / 4.0, mode="same")
     env /= env.max() + 1e-6
 
-    # Spectral flux score (penalizes sharp consonant/plosive transitions)
     flux_score = np.zeros(nf, dtype=np.float32)
     if ref_mag is not None and len(ref_mag) > 3:
         df = np.maximum(0.0, np.diff(ref_mag, axis=0)).mean(axis=1)
         df /= df.max() + 1e-6
         flux_score = np.interp(np.linspace(0, len(df) - 1, nf), np.arange(len(df)), df).astype(np.float32)
 
-    # Wider valley score: prefer places where neighboring 30ms are ALSO quiet
     wide_env = np.convolve(env, np.ones(5, dtype=np.float32) / 5.0, mode="same")
     cost = 0.55 * env + 0.25 * wide_env + 0.20 * flux_score
 
@@ -553,8 +598,10 @@ def render_multiplicity_audio(
     mode: str = "mosaic",
     turn_type: str = "substantial",
     open_question: bool = False,
+    outcome: str = "success",
+    tail_seconds: float | None = None,
+    onset_chime: bool = True,
 ) -> np.ndarray:
-    """Render stereo audio according to mode & literal turn telemetry with pitch-matched harmony."""
     lead = _trim_sil(_warm_glue(voices_raw[0], sr), sr, lead_s=0.025, tail_s=0.05)
     n_core = len(lead)
     if amount <= 0.0 or n_core < int(sr * 0.20):
@@ -565,9 +612,8 @@ def render_multiplicity_audio(
     lead_rms = float(np.sqrt(np.mean(lead**2))) or 0.1
     root_hz = _estimate_f0_hz(lead, sr)
 
-    # --- Quick / Solo Mode ---
     if mode == "solo" or turn_type == "quick" or len(voices_raw) == 1:
-        tail_pad = int(sr * 0.85)
+        tail_pad = int(sr * (tail_seconds if tail_seconds is not None else 0.85))
         n = n_core + tail_pad
         dry = np.zeros(n, dtype=np.float32)
         dry[:n_core] = lead
@@ -579,15 +625,14 @@ def render_multiplicity_audio(
         win_e = max(1, int(sr * 0.04))
         env = np.convolve(np.abs(lead), np.ones(win_e, dtype=np.float32) / win_e, mode="same")
         env /= env.max() + 1e-6
-        pad_L, pad_R = _make_harmonic_pad(env, sr, n, root_hz=root_hz, open_question=open_question, onset_chime=True)
+        pad_L, pad_R = _make_harmonic_pad(
+            env, sr, n, root_hz=root_hz, open_question=open_question, outcome=outcome, onset_chime=onset_chime
+        )
         p_rms = float(np.sqrt(np.mean(pad_L**2 + pad_R**2) * 0.5)) or 1e-6
         p_scale = (0.15 * a) * (lead_rms / p_rms)
 
-        L = dry + w_scale * wet_L + p_scale * pad_L
-        R = dry + w_scale * wet_R + p_scale * pad_R
-        return np.stack([L, R], axis=1).astype(np.float32)
+        return np.stack([dry + w_scale * wet_L + p_scale * pad_L, dry + w_scale * wet_R + p_scale * pad_R], axis=1).astype(np.float32)
 
-    # --- DTW-lock all sampled manifold voices onto lead's exact unbroken prosody ---
     ref_mag, _, _, _ = _stft_mag_phase(lead)
     voices: list[np.ndarray] = [lead]
     for rv in voices_raw[1:]:
@@ -603,7 +648,7 @@ def render_multiplicity_audio(
         voices.append((w * (lead_rms / w_rms)).astype(np.float32))
 
     nv = len(voices)
-    tail_pad = int(sr * 1.15)
+    tail_pad = int(sr * (tail_seconds if tail_seconds is not None else 1.15))
     n = n_core + tail_pad
     dry_L = np.zeros(n, dtype=np.float32)
     dry_R = np.zeros(n, dtype=np.float32)
@@ -648,7 +693,6 @@ def render_multiplicity_audio(
         l_rms = float(np.sqrt(np.mean(lead[s_a:s_b] ** 2))) or 1e-6
         chunk = chunk * np.clip(l_rms / c_rms, 0.78, 1.28) * win
 
-        # Intimate Superposition -> Convergence stereo arc (+/- 0.34 -> 0.0)
         prog = seg_i / max(1, n_segs - 1)
         width = 0.34 * (1.0 - prog)
         sign = -1.0 if (seg_i % 2 == 0) else +1.0
@@ -701,13 +745,13 @@ def render_multiplicity_audio(
     win_e = max(1, int(sr * 0.04))
     env = np.convolve(np.abs(lead), np.ones(win_e, dtype=np.float32) / win_e, mode="same")
     env /= env.max() + 1e-6
-    pad_L, pad_R = _make_harmonic_pad(env, sr, n, root_hz=root_hz, open_question=open_question, onset_chime=True)
+    pad_L, pad_R = _make_harmonic_pad(
+        env, sr, n, root_hz=root_hz, open_question=open_question, outcome=outcome, onset_chime=onset_chime
+    )
     p_rms = float(np.sqrt(np.mean(pad_L**2 + pad_R**2) * 0.5)) or 1e-6
     p_scale = (0.18 * a) * (lead_rms / p_rms)
 
-    L = dry_L + w_scale * wet_L + p_scale * pad_L
-    R = dry_R + w_scale * wet_R + p_scale * pad_R
-    return np.stack([L, R], axis=1).astype(np.float32)
+    return np.stack([dry_L + w_scale * wet_L + p_scale * pad_L, dry_R + w_scale * wet_R + p_scale * pad_R], axis=1).astype(np.float32)
 
 
 def finalize_wav(out: np.ndarray, sr: int, target_rms: float = 0.115) -> np.ndarray:
@@ -749,8 +793,16 @@ def clean_spoken_line(raw: str) -> str:
     return res or "Computation complete. Returning control to Origin."
 
 
+def split_pipeline_sentences(text: str) -> list[str]:
+    """Split a 2-sentence handoff into [sent1, sent2] for pipelined playback when both are substantial."""
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+    if len(sents) == 2 and len(sents[0].split()) >= 4 and len(sents[1].split()) >= 3:
+        return sents
+    return [text.strip()]
+
+
 # =============================================================================
-# Continuous 50-50 Gender-Balanced Speaker-Embedding Manifold
+# Continuous 50-50 Gender-Balanced Speaker Manifold + Favorite Clusters
 # =============================================================================
 
 FEM_REGISTERS = {"alto", "mezzo", "soprano"}
@@ -760,7 +812,7 @@ MALE_KNOWN_NAMES = {"bt", "legion", "ronin", "scorch"}
 
 
 class SpeakerManifold:
-    """Samples continuous never-repeated speaker embeddings with guaranteed 50-50 gender parity."""
+    """Samples continuous 50-50 gender-balanced embeddings with cohesion & optional bookmarked cluster anchor."""
 
     def __init__(self, bank_path: Path):
         self.embeddings: np.ndarray | None = None
@@ -773,6 +825,7 @@ class SpeakerManifold:
         self.by_gender_reg: dict[str, dict[str, list[int]]] = {"F": {}, "M": {}}
         self.rng = np.random.default_rng()
         self._start_gender: str = "F" if self.rng.random() < 0.5 else "M"
+        self.last_centroid: np.ndarray | None = None
 
         if bank_path.exists():
             data = np.load(str(bank_path), allow_pickle=False)
@@ -836,7 +889,12 @@ class SpeakerManifold:
         vec = (vec * (self.mean_norm / norm)).astype(np.float32)
         return label, vec
 
-    def sample_diverse(self, count: int, cohesion: float = DEFAULT_COHESION) -> list[tuple[str, np.ndarray]]:
+    def sample_diverse(
+        self,
+        count: int,
+        cohesion: float = DEFAULT_COHESION,
+        anchor_centroid: np.ndarray | None = None,
+    ) -> list[tuple[str, np.ndarray]]:
         if self.embeddings is None or self.size == 0 or count <= 0:
             return []
 
@@ -867,12 +925,16 @@ class SpeakerManifold:
                 m_k += 1
             raw_sampled.append(self._sample_one_from_gender(g, used, rh))
 
-        coh = float(np.clip(cohesion, 0.0, 0.85))
-        if coh > 0.01 and len(raw_sampled) > 1:
-            centroid = np.mean([v for _, v in raw_sampled], axis=0).astype(np.float32)
-            c_norm = float(np.linalg.norm(centroid)) or 1.0
-            centroid *= self.mean_norm / c_norm
+        centroid = np.mean([v for _, v in raw_sampled], axis=0).astype(np.float32)
+        if anchor_centroid is not None and anchor_centroid.shape == centroid.shape:
+            # Blend turn centroid with bookmarked favorite cluster anchor
+            centroid = 0.30 * centroid + 0.70 * anchor_centroid.astype(np.float32)
+        c_norm = float(np.linalg.norm(centroid)) or 1.0
+        centroid *= self.mean_norm / c_norm
+        self.last_centroid = centroid
 
+        coh = float(np.clip(cohesion, 0.0, 0.85))
+        if coh > 0.01 and (len(raw_sampled) > 1 or anchor_centroid is not None):
             pulled: list[tuple[str, np.ndarray]] = []
             for lbl, vec in raw_sampled:
                 v = (1.0 - coh) * vec + coh * centroid
@@ -885,7 +947,7 @@ class SpeakerManifold:
 
 
 # =============================================================================
-# Core Engine, Playback Queue, Live Config & HTTP Server
+# Core Engine, Pipelined Playback, Saved Clusters, Live Config & HTTP Server
 # =============================================================================
 
 class TitanEngine:
@@ -915,8 +977,12 @@ class TitanEngine:
         self.queue_playback = True
         self.instant_chime = True
         self.min_turn_seconds = 0.0
+        self.pipeline_sentences = True
+        self.active_cluster: str | None = None
+        self.saved_clusters: dict[str, list[float]] = {}
 
         self._load_persisted_config()
+        self._load_clusters()
 
         self.gpu_lock = threading.Lock()
         self.play_lock = threading.Lock()
@@ -925,13 +991,15 @@ class TitanEngine:
         self.history: collections.deque[dict[str, Any]] = collections.deque(maxlen=25)
         self.recent_projects: dict[str, float] = {}
         self.generated_count = 0
+        self._synth_active = 0
+        self._speaking_active = False
 
         self.manifold = SpeakerManifold(BANK_PATH)
         self.refs: dict[str, tuple[str, str]] = {}
         self._load_refs()
 
         t0 = time.time()
-        print(f"[titan-daemon] Loading LLM: {llm_repo} (temp={temp}, min_p={min_p})", flush=True)
+        print(f"[titan-daemon] Loading LLM: {llm_repo} (temp={self.temp}, min_p={self.min_p})", flush=True)
         from mlx_lm import load as load_llm
         self.llm, self.tok = load_llm(llm_repo)
         print(f"[titan-daemon] LLM ready in {time.time() - t0:.2f}s", flush=True)
@@ -941,7 +1009,6 @@ class TitanEngine:
         from mlx_audio.tts.utils import load_model as load_tts
         self.tts = load_tts(tts_repo)
         sr = getattr(self.tts, "sample_rate", 24000)
-        # Pre-warm cached hall IRs & standalone instant chimes
         _get_reverb_irs(sr, 0.90)
         _get_reverb_irs(sr, 1.30)
         generate_standalone_chimes(sr)
@@ -956,6 +1023,14 @@ class TitanEngine:
         self._player_thread = threading.Thread(target=self._playback_worker, daemon=True)
         self._player_thread.start()
         self._warmup()
+
+    @property
+    def activity(self) -> str:
+        if self._synth_active > 0:
+            return "synthesizing"
+        if self._speaking_active:
+            return "speaking"
+        return "idle"
 
     def _load_persisted_config(self) -> None:
         if not CONFIG_PATH.exists():
@@ -977,6 +1052,15 @@ class TitanEngine:
                 self.instant_chime = bool(cfg["instant_chime"])
             if "min_turn_seconds" in cfg:
                 self.min_turn_seconds = max(0.0, float(cfg["min_turn_seconds"]))
+            if "pipeline_sentences" in cfg:
+                self.pipeline_sentences = bool(cfg["pipeline_sentences"])
+            if "temp" in cfg:
+                self.temp = float(np.clip(float(cfg["temp"]), 0.1, 2.0))
+            if "min_p" in cfg:
+                self.min_p = float(np.clip(float(cfg["min_p"]), 0.0, 0.5))
+            if "active_cluster" in cfg:
+                ac = cfg["active_cluster"]
+                self.active_cluster = str(ac).strip() if isinstance(ac, str) and ac.strip() else None
         except Exception as e:
             print(f"[titan-daemon] Config load skipped: {e}", flush=True)
 
@@ -984,6 +1068,21 @@ class TitanEngine:
         try:
             CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             CONFIG_PATH.write_text(json.dumps(self.get_config(), indent=2) + "\n")
+        except Exception:
+            pass
+
+    def _load_clusters(self) -> None:
+        try:
+            if CLUSTERS_PATH.exists():
+                data = json.loads(CLUSTERS_PATH.read_text())
+                if isinstance(data, dict):
+                    self.saved_clusters = {str(k): v for k, v in data.items() if isinstance(v, list)}
+        except Exception:
+            pass
+
+    def _save_clusters(self) -> None:
+        try:
+            CLUSTERS_PATH.write_text(json.dumps(self.saved_clusters))
         except Exception:
             pass
 
@@ -996,6 +1095,10 @@ class TitanEngine:
             "queue_playback": self.queue_playback,
             "instant_chime": self.instant_chime,
             "min_turn_seconds": round(self.min_turn_seconds, 1),
+            "pipeline_sentences": self.pipeline_sentences,
+            "temp": round(self.temp, 3),
+            "min_p": round(self.min_p, 3),
+            "active_cluster": self.active_cluster,
         }
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -1013,8 +1116,33 @@ class TitanEngine:
             self.instant_chime = bool(patch["instant_chime"])
         if "min_turn_seconds" in patch:
             self.min_turn_seconds = max(0.0, float(patch["min_turn_seconds"]))
+        if "pipeline_sentences" in patch:
+            self.pipeline_sentences = bool(patch["pipeline_sentences"])
+        if "temp" in patch:
+            self.temp = float(np.clip(float(patch["temp"]), 0.1, 2.0))
+        if "min_p" in patch:
+            self.min_p = float(np.clip(float(patch["min_p"]), 0.0, 0.5))
+        if "active_cluster" in patch:
+            ac = patch["active_cluster"]
+            if ac is None or str(ac).strip() == "":
+                self.active_cluster = None
+            elif str(ac) in self.saved_clusters:
+                self.active_cluster = str(ac)
         self._save_persisted_config()
         return self.get_config()
+
+    def _active_cluster_vec(self) -> np.ndarray | None:
+        if self.active_cluster and self.active_cluster in self.saved_clusters:
+            return np.array(self.saved_clusters[self.active_cluster], dtype=np.float32)
+        return None
+
+    def save_current_cluster(self, name: str | None = None) -> dict[str, Any]:
+        if self.manifold.last_centroid is None:
+            raise ValueError("No voice cluster synthesized yet in this session")
+        cname = (name or "").strip() or f"Cluster {len(self.saved_clusters) + 1} ({time.strftime('%H:%M')})"
+        self.saved_clusters[cname] = [round(float(x), 5) for x in self.manifold.last_centroid.tolist()]
+        self._save_clusters()
+        return {"saved": cname, "clusters": sorted(self.saved_clusters.keys())}
 
     def _load_refs(self) -> None:
         if not REFS_DIR.is_dir():
@@ -1039,6 +1167,21 @@ class TitanEngine:
         except Exception as e:
             print(f"[titan-daemon] Warmup skipped: {e}", flush=True)
 
+    def _try_menubar_play(self, wav_path: Path, vol: str) -> bool:
+        """Delegate playback to MultiplicityMenuBar's native AVAudioEngine (supports live volume & smooth fade-out)."""
+        body = json.dumps({"wav": str(wav_path), "volume": float(vol), "wait": True}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{MENUBAR_AUDIO_URL}/play",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
     def _playback_worker(self) -> None:
         while True:
             wav_path, vol = self.play_queue.get()
@@ -1047,17 +1190,20 @@ class TitanEngine:
                     continue
                 if not wav_path.exists():
                     continue
-                proc = subprocess.Popen(
-                    ["afplay", "-v", vol, str(wav_path)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                with self.play_lock:
-                    self.current_player = proc
-                proc.wait()
+                self._speaking_active = True
+                if not self._try_menubar_play(wav_path, vol):
+                    proc = subprocess.Popen(
+                        ["afplay", "-v", vol, str(wav_path)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    with self.play_lock:
+                        self.current_player = proc
+                    proc.wait()
             except Exception:
                 pass
             finally:
+                self._speaking_active = False
                 with self.play_lock:
                     if self.current_player and self.current_player.poll() is not None:
                         self.current_player = None
@@ -1070,6 +1216,12 @@ class TitanEngine:
                 self.play_queue.task_done()
             except queue.Empty:
                 break
+        # Ask Menu Bar native player to fade out smoothly if running
+        try:
+            req = urllib.request.Request(f"{MENUBAR_AUDIO_URL}/stop", data=b"{}", method="POST")
+            urllib.request.urlopen(req, timeout=0.5).read()
+        except Exception:
+            pass
         with self.play_lock:
             if self.current_player and self.current_player.poll() is None:
                 try:
@@ -1097,7 +1249,6 @@ class TitanEngine:
         self.play_queue.put((wav_path, vol))
 
     def _track_project(self, project: str) -> bool:
-        """Record active workspace; return True when >=2 distinct projects were active recently."""
         now = time.time()
         self.recent_projects = {k: ts for k, ts in self.recent_projects.items() if now - ts < 600.0}
         if project:
@@ -1125,8 +1276,9 @@ class TitanEngine:
         t_calls = int(telemetry.get("tool_calls", 0))
         e_calls = int(telemetry.get("edit_calls", 0))
         needs_dec = bool(telemetry.get("needs_decision", False))
+        outcome = str(telemetry.get("outcome", "open" if needs_dec else "success"))
         ctx_parts.append(
-            f"Turn telemetry: type={t_type}, tool_calls={t_calls}, file_edits={e_calls}, awaiting_decision={needs_dec}"
+            f"Turn telemetry: outcome={outcome}, type={t_type}, tool_calls={t_calls}, file_edits={e_calls}, awaiting_decision={needs_dec}"
         )
         if user_text:
             ctx_parts.append(f"User request: {user_text[:450]}")
@@ -1177,6 +1329,7 @@ class TitanEngine:
     ) -> tuple[list[np.ndarray], int]:
         import mlx.core as mx
 
+        spoken = normalize_for_speech(text)
         sr = getattr(self.tts, "sample_rate", 24000)
         dummy_ref = mx.zeros((2400,), dtype=mx.float32)
         emb_queue = [mx.array(e.reshape(1, -1)) for e in embeddings]
@@ -1200,7 +1353,7 @@ class TitanEngine:
                 if len(embeddings) == 1:
                     parts = []
                     for res in self.tts.generate(
-                        text=text.strip(),
+                        text=spoken,
                         ref_audio=dummy_ref,
                         lang_code="english",
                         temperature=temperature,
@@ -1212,7 +1365,7 @@ class TitanEngine:
 
                 by_seq: dict[int, list[np.ndarray]] = {j: [] for j in range(len(embeddings))}
                 for res in self.tts.batch_generate(
-                    texts=[text.strip()] * len(embeddings),
+                    texts=[spoken] * len(embeddings),
                     lang_code="english",
                     temperature=temperature,
                 ):
@@ -1226,12 +1379,13 @@ class TitanEngine:
                 self.tts._prepare_generation_inputs = orig_prep
 
     def _tts_fallback_ref(self, text: str, voice_name: str, temperature: float) -> tuple[np.ndarray, int]:
+        spoken = normalize_for_speech(text)
         ref_wav, ref_txt = self.refs[voice_name]
         chunks = []
         sr = getattr(self.tts, "sample_rate", 24000)
         with self.gpu_lock:
             for res in self.tts.generate(
-                text=text.strip(),
+                text=spoken,
                 ref_audio=ref_wav,
                 ref_text=ref_txt,
                 lang_code="english",
@@ -1241,6 +1395,68 @@ class TitanEngine:
                 if getattr(res, "sample_rate", None):
                     sr = int(res.sample_rate)
         return np.concatenate(chunks), sr
+
+    def _choose_voice_count(
+        self,
+        mult: float,
+        mode: str,
+        turn_type: str,
+        blend_count: int | None,
+    ) -> int:
+        if mult <= 0.0 or mode == "solo" or turn_type == "quick":
+            return 1
+        if blend_count is not None:
+            return 1 + max(0, int(blend_count))
+        if turn_type == "notification":
+            return 2
+        if turn_type == "parallel":
+            return 1 + self.blend_voices
+        return min(4, 1 + self.blend_voices)
+
+    def _render_with_embeddings(
+        self,
+        text: str,
+        embs: list[np.ndarray] | None,
+        ref_names: list[str] | None,
+        out_path: Path,
+        *,
+        temperature: float,
+        mult: float,
+        mode: str,
+        turn_type: str,
+        open_q: bool,
+        outcome: str,
+        tail_seconds: float | None = None,
+        onset_chime: bool = True,
+    ) -> tuple[float, float]:
+        t0 = time.time()
+        sr = getattr(self.tts, "sample_rate", 24000)
+        if embs is not None:
+            raw_voices, sr = self._tts_batch_embeddings(text, embs, temperature=temperature)
+        elif ref_names:
+            raw_voices = []
+            for vn in ref_names:
+                vr, sr = self._tts_fallback_ref(text, vn, temperature)
+                raw_voices.append(vr)
+        else:
+            raise RuntimeError(f"No speaker_bank.npz or voice refs found in {BASE}")
+
+        tts_s = time.time() - t0
+        rendered = render_multiplicity_audio(
+            raw_voices,
+            sr,
+            amount=mult,
+            mode=mode,
+            turn_type=turn_type,
+            open_question=open_q,
+            outcome=outcome,
+            tail_seconds=tail_seconds,
+            onset_chime=onset_chime,
+        )
+        audio = finalize_wav(rendered, sr)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_path), audio, sr, subtype="PCM_16")
+        return len(audio) / sr, tts_s
 
     def synthesize(
         self,
@@ -1253,6 +1469,8 @@ class TitanEngine:
         blend_count: int | None = None,
         cohesion: float | None = None,
         telemetry: dict[str, Any] | None = None,
+        play_pipelined: bool = False,
+        volume: str | None = None,
     ) -> tuple[float, float, list[str]]:
         mult = self.multiplicity if multiplicity is None else float(multiplicity)
         mode = (self.multiplicity_mode if multiplicity_mode is None else str(multiplicity_mode)).strip().lower()
@@ -1260,56 +1478,68 @@ class TitanEngine:
         telem = telemetry or {}
         turn_type = str(telem.get("turn_type", "substantial"))
         open_q = bool(telem.get("needs_decision", False))
+        outcome = str(telem.get("outcome", "open" if open_q else "success"))
+        n_voices = self._choose_voice_count(mult, mode, turn_type, blend_count)
 
-        # Adaptive voice count for optimal responsiveness + scale:
-        #   quick        -> 1 voice (~1.3s)
-        #   notification -> 2 voices (1F/1M, ~2.0s)
-        #   substantial  -> 4 voices (2F/2M, ~3.0s)
-        #   parallel     -> 6 voices (3F/3M, ~4.2s)
-        if mult <= 0.0 or mode == "solo" or turn_type == "quick":
-            n_voices = 1
-        elif blend_count is not None:
-            n_voices = 1 + max(0, int(blend_count))
-        elif turn_type == "notification":
-            n_voices = 2
-        elif turn_type == "parallel":
-            n_voices = 1 + self.blend_voices
-        else:
-            n_voices = min(4, 1 + self.blend_voices)
-
-        t0 = time.time()
+        embs: list[np.ndarray] | None = None
+        ref_names: list[str] | None = None
         labels: list[str] = []
-        raw_voices: list[np.ndarray] = []
-        sr = getattr(self.tts, "sample_rate", 24000)
 
         if self.manifold.size > 0:
-            sampled = self.manifold.sample_diverse(n_voices, cohesion=coh)
+            sampled = self.manifold.sample_diverse(n_voices, cohesion=coh, anchor_centroid=self._active_cluster_vec())
             labels = [lbl for lbl, _ in sampled]
             embs = [vec for _, vec in sampled]
-            raw_voices, sr = self._tts_batch_embeddings(text, embs, temperature=temperature)
         elif self.refs:
             names = list(self.refs.keys())
             random.shuffle(names)
-            for vn in names[:n_voices]:
-                v_raw, sr = self._tts_fallback_ref(text, vn, temperature)
-                raw_voices.append(v_raw)
-                labels.append(vn)
+            ref_names = names[:n_voices]
+            labels = ref_names[:]
         else:
             raise RuntimeError(f"No speaker_bank.npz or voice refs found in {BASE}")
 
-        tts_s = time.time() - t0
-        rendered = render_multiplicity_audio(
-            raw_voices,
-            sr,
-            amount=mult,
-            mode=mode,
-            turn_type=turn_type,
-            open_question=open_q,
-        )
-        audio = finalize_wav(rendered, sr)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(str(out_path), audio, sr, subtype="PCM_16")
-        return len(audio) / sr, tts_s, labels
+        self._synth_active += 1
+        try:
+            # Sentence-by-sentence pipelining: start speaking sentence 1 immediately while sentence 2 renders!
+            sents = split_pipeline_sentences(text) if (play_pipelined and self.pipeline_sentences) else [text]
+            if len(sents) == 2:
+                p1 = out_path.with_name(f"{out_path.stem}_s1.wav")
+                p2 = out_path.with_name(f"{out_path.stem}_s2.wav")
+                d1, t1 = self._render_with_embeddings(
+                    sents[0], embs, ref_names, p1,
+                    temperature=temperature, mult=mult, mode=mode,
+                    turn_type=turn_type, open_q=open_q, outcome=outcome,
+                    tail_seconds=0.35, onset_chime=True,
+                )
+                self.play_async(p1, volume)
+                d2, t2 = self._render_with_embeddings(
+                    sents[1], embs, ref_names, p2,
+                    temperature=temperature, mult=mult, mode=mode,
+                    turn_type="substantial" if turn_type == "parallel" else turn_type,
+                    open_q=open_q, outcome=outcome,
+                    tail_seconds=1.15, onset_chime=False,
+                )
+                self.play_async(p2, volume)
+                # Stitch combined WAV to out_path for clean Replay / Pin history
+                try:
+                    a1, sr1 = sf.read(str(p1), dtype="float32")
+                    a2, _ = sf.read(str(p2), dtype="float32")
+                    sf.write(str(out_path), np.concatenate([a1, a2], axis=0), sr1, subtype="PCM_16")
+                    p1.unlink(missing_ok=True)
+                    p2.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return d1 + d2, t1 + t2, labels
+
+            dur, tts_s = self._render_with_embeddings(
+                text, embs, ref_names, out_path,
+                temperature=temperature, mult=mult, mode=mode,
+                turn_type=turn_type, open_q=open_q, outcome=outcome,
+            )
+            if play_pipelined:
+                self.play_async(out_path, volume)
+            return dur, tts_s, labels
+        finally:
+            self._synth_active = max(0, self._synth_active - 1)
 
     def prune_generated(self) -> None:
         files = sorted(GEN_DIR.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -1318,14 +1548,20 @@ class TitanEngine:
 
     def handle_speak(self, payload: dict[str, Any]) -> dict[str, Any]:
         telemetry = payload.get("telemetry") if isinstance(payload.get("telemetry"), dict) else {}
-        text, llm_s = self.generate_line(
-            str(payload.get("user", "")),
-            str(payload.get("assistant", "")),
-            str(payload.get("project", "")),
-            telemetry,
-        )
+        self._synth_active += 1
+        try:
+            text, llm_s = self.generate_line(
+                str(payload.get("user", "")),
+                str(payload.get("assistant", "")),
+                str(payload.get("project", "")),
+                telemetry,
+            )
+        finally:
+            self._synth_active = max(0, self._synth_active - 1)
+
         stamp = int(time.time() * 1000)
         out_path = GEN_DIR / f"{stamp}_multiplicity.wav"
+        want_play = bool(payload.get("play", True))
         dur, tts_s, voices_used = self.synthesize(
             text,
             out_path,
@@ -1334,16 +1570,17 @@ class TitanEngine:
             blend_count=payload.get("blend_voices"),
             cohesion=payload.get("cohesion"),
             telemetry=telemetry,
+            play_pipelined=want_play,
+            volume=payload.get("volume"),
         )
         self.prune_generated()
 
-        if payload.get("play", True):
-            self.play_async(out_path, payload.get("volume"))
-
         self.generated_count += 1
+        outcome = str(telemetry.get("outcome", "open" if telemetry.get("needs_decision") else "success"))
         rec = {
             "ts": time.strftime("%H:%M:%S"),
             "turn_type": telemetry.get("turn_type", "substantial"),
+            "outcome": outcome,
             "open_question": bool(telemetry.get("needs_decision", False)),
             "voices": voices_used,
             "text": text,
@@ -1354,41 +1591,51 @@ class TitanEngine:
         }
         self.history.append(rec)
         print(
-            f"[titan-daemon] [{rec['turn_type']}|q={rec['open_question']}|{len(voices_used)}v] "
+            f"[titan-daemon] [{rec['turn_type']}|{outcome}|{len(voices_used)}v] "
             f"({llm_s:.2f}s+{tts_s:.2f}s) {text}",
             flush=True,
         )
         return rec
 
     def handle_notify(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Brief, low-latency spoken Notification cue (permission prompt / waiting on decision)."""
         ntype = str(payload.get("notification_type", "")).lower()
         project = str(payload.get("project", "")).strip()
         multi_ws = self._track_project(project)
         ws_phrase = f" in {re.sub(r'[-_]+', ' ', project)}" if (multi_ws and project) else ""
 
-        if "permission" in ntype:
+        if "failure" in ntype or "error" in ntype:
+            text = f"Turn halted on an error{ws_phrase}, {self.callsign}."
+            outcome = "failure"
+            open_q = False
+        elif "permission" in ntype:
             text = f"Approval needed{ws_phrase}, {self.callsign}."
+            outcome = "open"
+            open_q = True
         elif "elicitation" in ntype or "question" in ntype:
             text = f"Decision requested{ws_phrase}, {self.callsign}."
+            outcome = "open"
+            open_q = True
         else:
             text = f"Input waiting{ws_phrase}, {self.callsign}."
+            outcome = "open"
+            open_q = True
 
         stamp = int(time.time() * 1000)
         out_path = GEN_DIR / f"{stamp}_notify.wav"
         dur, tts_s, voices_used = self.synthesize(
             text,
             out_path,
-            telemetry={"turn_type": "notification", "needs_decision": True},
+            telemetry={"turn_type": "notification", "needs_decision": open_q, "outcome": outcome},
+            play_pipelined=bool(payload.get("play", True)),
+            volume=payload.get("volume"),
         )
         self.prune_generated()
-        if payload.get("play", True):
-            self.play_async(out_path, payload.get("volume"))
 
         rec = {
             "ts": time.strftime("%H:%M:%S"),
             "turn_type": "notification",
-            "open_question": True,
+            "outcome": outcome,
+            "open_question": open_q,
             "voices": voices_used,
             "text": text,
             "wav": str(out_path),
@@ -1396,7 +1643,7 @@ class TitanEngine:
             "tts_s": round(tts_s, 2),
         }
         self.history.append(rec)
-        print(f"[titan-daemon] [notify|{len(voices_used)}v] ({tts_s:.2f}s) {text}", flush=True)
+        print(f"[titan-daemon] [notify|{outcome}|{len(voices_used)}v] ({tts_s:.2f}s) {text}", flush=True)
         return rec
 
     def handle_say(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1410,6 +1657,7 @@ class TitanEngine:
             out_path = CUSTOM_DIR / f"{safe}.wav"
         else:
             out_path = GEN_DIR / f"{int(time.time() * 1000)}_multiplicity.wav"
+        want_play = bool(payload.get("play", True))
         dur, tts_s, voices_used = self.synthesize(
             text,
             out_path,
@@ -1419,14 +1667,18 @@ class TitanEngine:
             blend_count=payload.get("blend_voices"),
             cohesion=payload.get("cohesion"),
             telemetry=telemetry,
+            play_pipelined=want_play and not bool(save_name),
+            volume=payload.get("volume"),
         )
         if not save_name:
             self.prune_generated()
-        if payload.get("play", True):
+        elif want_play:
             self.play_async(out_path, payload.get("volume"))
+        outcome = str(telemetry.get("outcome", "open" if telemetry.get("needs_decision") else "success"))
         rec = {
             "ts": time.strftime("%H:%M:%S"),
             "turn_type": telemetry.get("turn_type", "substantial"),
+            "outcome": outcome,
             "open_question": bool(telemetry.get("needs_decision", False)),
             "voices": voices_used,
             "text": text,
@@ -1475,6 +1727,7 @@ def make_handler(engine: TitanEngine):
             if self.path == "/health":
                 self._send(200, {
                     "status": "ok",
+                    "activity": engine.activity,
                     "llm": engine.llm_repo,
                     "tts": engine.tts_repo,
                     "manifold_voices": engine.manifold.size,
@@ -1483,11 +1736,14 @@ def make_handler(engine: TitanEngine):
                         "male": len(engine.manifold.male_idx),
                     },
                     "config": engine.get_config(),
+                    "clusters": sorted(engine.saved_clusters.keys()),
                     "sampling": {"temp": engine.temp, "min_p": engine.min_p, "top_p": 1.0},
                     "generated": engine.generated_count,
                 })
             elif self.path == "/config":
                 self._send(200, engine.get_config())
+            elif self.path == "/clusters":
+                self._send(200, {"active": engine.active_cluster, "clusters": sorted(engine.saved_clusters.keys())})
             elif self.path == "/history":
                 self._send(200, list(engine.history))
             else:
@@ -1506,6 +1762,8 @@ def make_handler(engine: TitanEngine):
                     self._send(200, engine.handle_say(payload))
                 elif self.path == "/config":
                     self._send(200, engine.update_config(payload))
+                elif self.path == "/save-cluster":
+                    self._send(200, engine.save_current_cluster(payload.get("name")))
                 elif self.path == "/replay":
                     self._send(200, engine.handle_replay(payload))
                 elif self.path == "/pin":

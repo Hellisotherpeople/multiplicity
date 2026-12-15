@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "claude-titan-os"
+version = "3.0.0"
+description = "Multiplicity: always-on local MLX dynamic voice manifold and native macOS Menu Bar app for Claude Code."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.26.0",
+  "soundfile>=0.12.0",
+]
+
+[project.optional-dependencies]
+mlx = [
+  "mlx-lm>=0.22.0",
+  "mlx-audio>=0.6.0",
+]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+multiplicity-daemon = "titan_daemon:main"
+multiplicity-speak = "titan_speak:main"
+multiplicity-bank = "build_voice_bank:main"
+multiplicity-hook = "play_done:main"
+
+[tool.hatch.build.targets.wheel]
+only-include = [
+  "titan_daemon.py",
+  "titan_speak.py",
+  "build_voice_bank.py",
+  "play_done.py",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
