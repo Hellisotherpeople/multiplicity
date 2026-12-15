@@ -288,7 +288,7 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     low_a = raw_assistant.lower()
     if re.search(r"\b(pushed to|git push|pushed .* to github|synced with origin/main)\b", low_a):
         already_done.update({"committed", "pushed"})
-    if re.search(r"\b(\d+/\d+ passed|\d+ passed|all tests? pass|pytest passed)\b", low_a):
+    if re.search(r"\b(\d+/\d+ passed|\d+ passed|all tests? pass|pytest passed|tests? failed)\b", low_a):
         already_done.add("ran_tests")
     if re.search(r"\b(installed and launched|reloaded|compiled|live now)\b", low_a):
         already_done.add("built_and_installed")

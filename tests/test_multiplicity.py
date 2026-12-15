@@ -228,7 +228,7 @@ def test_pronunciation_normalizer_and_sentence_split():
 def test_telemetry_failure_outcome(tmp_path: Path):
     tp = _write_transcript(tmp_path, [
         {"type": "user", "timestamp": "2026-12-14T07:00:00Z", "message": {"role": "user", "content": "Run pytest."}},
-        {"type": "assistant", "timestamp": "2026-12-14T07:00:04Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {}}]}},
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:04Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "pytest tests/"}}]}},
         {"type": "user", "timestamp": "2026-12-14T07:00:08Z", "message": {"role": "user", "content": [{"type": "tool_result", "is_error": True, "content": "Exit code 1\nFAILED tests/test_a.py"}]}},
         {"type": "assistant", "timestamp": "2026-12-14T07:00:12Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Two unit tests failed on the latest run."}]}},
     ])
