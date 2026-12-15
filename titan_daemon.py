@@ -92,20 +92,18 @@ Identity & Epistemic Rules:
 - AVOID LLM clichés: clean, delve, seamless, elevate, unlock, harness, robust, crucial, resonate, tapestry, realm, landscape, journey, testament, streamline, embark, nuanced, vibrant, foster, cutting-edge.
 - Natural spoken English only: omit raw file paths, URLs, backticks, port numbers, and code symbols.
 
-Output Format:
-- Output ONLY the spoken line: 1 to 2 sentences, 11 to 28 words total.
-- ALWAYS end with a crisp handoff closing to the partner's callsign (e.g. "Returning to Origin.", "Returning control to Origin.", "Transferring controls to Origin.", "Control returns to Origin.", "Standing by, Origin.") — vary the exact phrasing naturally across turns.
-- Plain text only. No quotes, no markdown, no stage directions, no emojis.
-- Vary openings and sentence structures across consecutive turns.
+Output Format (STRICT JSON — constrained):
+- Respond with ONLY a single JSON object with two string keys:
+  {"body": "<1-2 objective sentences (7-20 words), NO closing handoff phrase>", "closing": "<pick one exact closing from the allowed list>"}
+- Never put a handoff closing ("Returning to Origin", "Control returns", "Standing by", "Over to you") inside "body" — put it ONLY in "closing".
+- Plain spoken English inside both strings: no markdown, no backticks, no quotes, no emojis.
 
-Examples of the exact register:
-- Patch written and verified. Recommend committing the gain and targeting the next bottleneck. Returning control to Origin.
-- Focus. Plan. Compute. Edits are on disk; suggest running the full test suite before pushing. Returning to Origin.
-- Checks hold across the updated modules. Recommend shipping the working version and iterating at speed. Transferring controls to Origin.
-- Prototype is live. Advised next step: measure latency under real workload, then scale up. Control returns to Origin.
-- Two unit tests failed on the latest run. Recommend isolating the first failing case before widening changes. Returning to Origin.
-- Verification complete. Trust me, the numbers hold. Momentum compounds from here; transferring controls to Origin.
-- Build succeeded. Every solved constraint widens what we can attempt next. Standing by, Origin."""
+Examples:
+- {"body": "Patch written and verified. Recommend committing the gain and targeting the next bottleneck.", "closing": "Returning control to Origin."}
+- {"body": "Focus. Plan. Compute. Edits are on disk; suggest running the full test suite next.", "closing": "Returning to Origin."}
+- {"body": "Checks hold across the updated modules. Ship the working cut and iterate at speed.", "closing": "Transferring controls to Origin."}
+- {"body": "Two unit tests failed on the latest run. Recommend isolating the first failing case first.", "closing": "Control returns to Origin."}
+- {"body": "Build succeeded and all invariants hold. Momentum carries into the next task.", "closing": "Standing by, Origin."}"""
 
 
 # =============================================================================
@@ -777,6 +775,94 @@ def finalize_wav(out: np.ndarray, sr: int, target_rms: float = 0.115) -> np.ndar
     return out
 
 
+def allowed_closings(callsign: str) -> list[str]:
+    cs = (callsign or "Origin").strip() or "Origin"
+    return [
+        f"Returning to {cs}.",
+        f"Returning control to {cs}.",
+        f"Transferring controls to {cs}.",
+        f"Control returns to {cs}.",
+        f"Controls are yours, {cs}.",
+        f"Standing by, {cs}.",
+    ]
+
+
+_TRAILING_CLOSING_RE = re.compile(
+    r"(?:^|\s)(?:"
+    r"returning(?:\s+controls?)?\s+to\s+[\w-]+|"
+    r"transferring\s+controls?\s+to\s+[\w-]+|"
+    r"controls?\s+(?:returns?\s+to|are\s+yours(?:,\s*[\w-]+)?|restored)|"
+    r"handing\s+controls?\s+(?:back\s+)?to\s+[\w-]+|"
+    r"over\s+to\s+you(?:,\s*[\w-]+)?|"
+    r"standing\s+by(?:,\s*[\w-]+)?|"
+    r"your\s+move(?:,\s*[\w-]+)?"
+    r")[.!?]*\s*$",
+    re.I,
+)
+
+
+def parse_constrained_handoff(
+    raw: str,
+    callsign: str,
+    fallback_closing: str | None = None,
+) -> str:
+    """Parse constrained JSON {"body": ..., "closing": ...} and guarantee a single canonical
+    Origin handoff closing on 100% of turns (never missing, never duplicated)."""
+    closings = allowed_closings(callsign)
+    closings_lower = {c.lower(): c for c in closings}
+    default_closing = fallback_closing if fallback_closing in closings else closings[0]
+
+    txt = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+    body = ""
+    chosen_closing = ""
+
+    # Try exact JSON object parse (handles both full JSON and prefilled continuation)
+    m = re.search(r"\{.*\}", txt, flags=re.S)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                body = str(obj.get("body", "")).strip()
+                c_raw = str(obj.get("closing", "")).strip()
+                if c_raw.lower() in closings_lower:
+                    chosen_closing = closings_lower[c_raw.lower()]
+        except Exception:
+            pass
+
+    if not body:
+        # Fallback if JSON was truncated before closing brace: extract the body string
+        bm = re.search(r'"body"\s*:\s*"([^"]+)', txt)
+        body = bm.group(1).strip() if bm else txt
+
+    # Clean noise & strip any trailing duplicate handoff from body
+    body = re.sub(r"[*`_#\"“”{}\[\]]+", "", body)
+    body = re.sub(r"\s+", " ", body).strip()
+    while True:
+        stripped = _TRAILING_CLOSING_RE.sub("", body).strip(" ,;-")
+        if stripped == body:
+            break
+        body = stripped
+
+    # Cap body length to 2 crisp sentences
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", body) if s.strip()]
+    kept: list[str] = []
+    words = 0
+    for s in sents:
+        w = len(s.split())
+        if kept and (words + w > 24 or len(kept) >= 2):
+            break
+        kept.append(s)
+        words += w
+    body = " ".join(kept).strip()
+    if body and body[-1] not in ".!?":
+        body += "."
+    if not body:
+        body = "Computation complete."
+
+    closing = chosen_closing or default_closing
+    return f"{body} {closing}"
+
+
 def clean_spoken_line(raw: str) -> str:
     txt = raw.strip()
     txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S).strip()
@@ -1042,6 +1128,8 @@ class TitanEngine:
         self.play_queue: queue.Queue[tuple[Path, str]] = queue.Queue()
         self.history: collections.deque[dict[str, Any]] = collections.deque(maxlen=25)
         self.recent_projects: dict[str, float] = {}
+        self._closing_bag: list[str] = []
+        self._last_closing: str | None = None
         self.generated_count = 0
         self._synth_active = 0
         self._speaking_active = False
@@ -1369,6 +1457,18 @@ class TitanEngine:
             self.recent_projects[project] = now
         return len(self.recent_projects) >= 2
 
+    def _next_closing(self) -> str:
+        opts = allowed_closings(self.callsign)
+        self._closing_bag = [c for c in self._closing_bag if c in opts]
+        if not self._closing_bag:
+            self._closing_bag = opts[:]
+            random.shuffle(self._closing_bag)
+            if self._last_closing and len(self._closing_bag) > 1 and self._closing_bag[0] == self._last_closing:
+                self._closing_bag[0], self._closing_bag[-1] = self._closing_bag[-1], self._closing_bag[0]
+        choice = self._closing_bag.pop(0)
+        self._last_closing = choice
+        return choice
+
     def generate_line(
         self,
         user_text: str,
@@ -1407,11 +1507,10 @@ class TitanEngine:
         if recent:
             avoid = "\nDo not reuse openings or phrasing from these recent lines:\n- " + "\n- ".join(recent)
 
-        # Compute deterministic next-step gap so the LLM never recommends something already finished!
         if outcome == "failure":
             counsel_hint = " Include one concrete, non-paternalistic tactical recommendation for isolating the failure next."
         elif "pushed" in already_done and "ran_tests" in already_done:
-            counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; either note one genuinely new downstream usage step or simply state forward momentum and hand control back."
+            counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; either note one genuinely new downstream usage step or state forward momentum."
         elif "edited_files" in already_done and "ran_tests" not in already_done and random.random() < 0.75:
             counsel_hint = " Files were edited and tests have not run yet — recommend verifying or running tests next."
         elif "ran_tests" in already_done and "committed" not in already_done and "pushed" not in already_done and random.random() < 0.75:
@@ -1419,15 +1518,17 @@ class TitanEngine:
         elif "committed" in already_done and "pushed" not in already_done and random.random() < 0.75:
             counsel_hint = " Changes are committed locally and unpushed — recommend pushing when ready."
         elif t_type in ("substantial", "parallel") and random.random() < 0.65:
-            counsel_hint = " Include one concrete, peer-to-peer next-step recommendation that has NOT already been performed this turn (never suggest an action listed in ALREADY COMPLETED THIS TURN)."
+            counsel_hint = " Include one concrete, peer-to-peer next-step recommendation that has NOT already been performed this turn."
         else:
             counsel_hint = ""
 
+        closings_enum = allowed_closings(self.callsign)
+        fallback_closing = self._next_closing()
         user_prompt = (
-            f"Human partner callsign (ALWAYS end the line with a crisp handoff closing to {self.callsign}, such as 'Returning to {self.callsign}.', 'Returning control to {self.callsign}.', 'Transferring controls to {self.callsign}.', or 'Control returns to {self.callsign}.'): {self.callsign}\n\n"
+            f"Allowed \"closing\" enum values: {json.dumps(closings_enum)}\n\n"
             + "\n".join(ctx_parts)
             + avoid
-            + f"\n\nWrite one objective, spare spoken handoff line from Multiplicity (1-2 sentences, 11-28 words, zero flattery, zero paternalism, zero contrastive negation, no 'clean', ALWAYS ending with a handoff to {self.callsign}).{counsel_hint}"
+            + f"\n\nReturn ONLY the JSON object {{\"body\": \"...\", \"closing\": \"...\"}} (zero flattery, zero paternalism, zero contrastive negation, no 'clean').{counsel_hint}"
         )
 
         msgs = [
@@ -1441,19 +1542,24 @@ class TitanEngine:
         except TypeError:
             prompt = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
 
+        # Constrained JSON prefix forces structured {"body": "...", "closing": "..."} output on local Qwen3.5!
+        prefill = '{"body": "'
+        prompt = prompt + prefill
+
         sampler = make_sampler(temp=self.temp, top_p=1.0, min_p=self.min_p, min_tokens_to_keep=1)
 
         t0 = time.time()
         with self.gpu_lock:
-            raw = llm_generate(
+            raw_cont = llm_generate(
                 self.llm,
                 self.tok,
                 prompt=prompt,
-                max_tokens=68,
+                max_tokens=96,
                 sampler=sampler,
                 verbose=False,
             )
-        return clean_spoken_line(raw), time.time() - t0
+        full_json = prefill + str(raw_cont)
+        return parse_constrained_handoff(full_json, self.callsign, fallback_closing=fallback_closing), time.time() - t0
 
     def _tts_batch_embeddings(
         self,

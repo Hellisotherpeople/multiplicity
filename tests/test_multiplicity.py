@@ -423,6 +423,34 @@ def test_manifold_pca_map_and_reconstruction(tmp_path: Path):
     assert float(np.linalg.norm(vec)) == pytest.approx(17.5, rel=1e-3)
 
 
+def test_constrained_handoff_always_closes_with_origin():
+    allowed = set(td.allowed_closings("Origin"))
+
+    # 1. Valid constrained JSON -> preserves chosen closing
+    out1 = td.parse_constrained_handoff(
+        '{"body": "Patch written and all checks hold.", "closing": "Transferring controls to Origin."}',
+        "Origin",
+    )
+    assert out1 == "Patch written and all checks hold. Transferring controls to Origin."
+
+    # 2. Model leaked a closing into body AND returned an invalid closing -> deduped + forced canonical closing
+    out2 = td.parse_constrained_handoff(
+        '{"body": "Build finished. Over to you, Origin.", "closing": "All done!"}',
+        "Origin",
+        fallback_closing="Returning to Origin.",
+    )
+    assert out2 == "Build finished. Returning to Origin."
+
+    # 3. Truncated / malformed output -> still 100% guaranteed canonical closing
+    out3 = td.parse_constrained_handoff(
+        '{"body": "Tests passed across the stack',
+        "Origin",
+        fallback_closing="Returning control to Origin.",
+    )
+    assert out3 == "Tests passed across the stack. Returning control to Origin."
+    assert any(out3.endswith(c) for c in allowed)
+
+
 def test_reverb_ir_cache_and_all_render_modes():
     sr = 24000
     ir1 = td._get_reverb_irs(sr, 1.30)

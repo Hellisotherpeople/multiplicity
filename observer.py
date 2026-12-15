@@ -913,8 +913,14 @@ class AmbientObserver:
         if effective_urgency == "speak":
             self.last_spoken_ts = now
             outcome = "failure" if priority in ("high", "urgent") else "open"
+            msg = verdict["message"].strip()
+            if callsign.lower() not in msg.lower():
+                if msg and msg[-1] not in ".!?":
+                    msg += "."
+                msg = f"{msg} Returning to {callsign}."
+                insight["message"] = msg
             try:
-                self._speak(verdict["message"], outcome)
+                self._speak(msg, outcome)
             except Exception as e:
                 self.last_error = str(e)
 
