@@ -83,6 +83,7 @@ Lives in your top-right menu bar with a bespoke Retina orbital-convergence roset
   - **Pause if Headphones Unplug:** smoothly fades out and pauses if external/Bluetooth headphones disconnect so it never surprises a quiet room.
   - **Auto-Mute in Focus / Do Not Disturb:** respects macOS Focus state.
 - **Live Controls (`POST /config`):** Volume slider (`5%–100%`), Voice Cohesion slider (`0%–85%`), **Voice Mode** (`Liquid Mosaic` / `Warm Choir` / `Solo Voice`), **Voice Clusters** (bookmark & lock onto favorite voice neighborhoods), **Edit Callsign…**, **Edit Sampling (`min_p` / `temp`)…**, and **Options** (`Instant Onset Chime`, `Queue Overlapping Turns`, `Pipeline Sentences`, `Speak on Turns ≥`).
+- **Speak Custom Text… (`⌘S`) & Speak Clipboard (`⌘V`):** type or paste any text into a multi-line dialog (with optional Mode override and *Save to Custom* checkbox), or speak your clipboard in 1 click.
 - **Recent Lines Submenu:** 1-click replay or pin your favorite line into `~/.claude/sounds/custom/`.
 - **Start / Stop Daemon** to free unified memory whenever you want.
 

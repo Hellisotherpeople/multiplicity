@@ -268,6 +268,8 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var recentMenu: NSMenu!
     private var daemonStatusItem: NSMenuItem!
     private var toggleDaemonItem: NSMenuItem!
+    private var speakTextItem: NSMenuItem!
+    private var speakClipboardItem: NSMenuItem!
     private var testItem: NSMenuItem!
 
     private var pollTimer: Timer?
@@ -594,9 +596,27 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         return (item, lbl, sld)
     }
 
+    /// Install a minimal Edit main menu so Cmd+V / Cmd+C / Cmd+A / Cmd+Z work inside NSAlert text boxes.
+    private func installEditMenuShortcuts() {
+        let mainMenu = NSMenu()
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        NSApp.mainMenu = mainMenu
+    }
+
     // MARK: - App Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installEditMenuShortcuts()
         loadPrefs()
         lastDefaultWasExternal = defaultOutputIsExternal()
         audioPlayer.setVolume(Float(readVolume()))
@@ -716,6 +736,16 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         toggleDaemonItem = NSMenuItem(title: "Stop Daemon", action: #selector(toggleDaemon), keyEquivalent: "")
         toggleDaemonItem.target = self
         menu.addItem(toggleDaemonItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        speakTextItem = NSMenuItem(title: "Speak Custom Text…", action: #selector(speakCustomText), keyEquivalent: "s")
+        speakTextItem.target = self
+        menu.addItem(speakTextItem)
+
+        speakClipboardItem = NSMenuItem(title: "Speak Clipboard", action: #selector(speakClipboard), keyEquivalent: "v")
+        speakClipboardItem.target = self
+        menu.addItem(speakClipboardItem)
 
         testItem = NSMenuItem(title: "Test Voice", action: #selector(testVoice), keyEquivalent: "t")
         testItem.target = self
@@ -889,6 +919,8 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             item.isEnabled = daemonUp
         }
 
+        speakTextItem.isEnabled = !effective && daemonUp && !synthesizingTest
+        speakClipboardItem.isEnabled = !effective && daemonUp && !synthesizingTest
         testItem.title = synthesizingTest ? "Synthesizing…" : "Test Voice"
         testItem.isEnabled = !effective && daemonUp && !synthesizingTest
 
@@ -1188,20 +1220,91 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.pollDaemonHealth() }
     }
 
-    @objc private func testVoice() {
-        guard !isEffectivelyMuted && daemonUp && !synthesizingTest else { return }
+    private func speakArbitraryText(_ rawText: String, modeOverride: String? = nil, saveName: String? = nil) {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, daemonUp, !isEffectivelyMuted else { return }
+        // Cap length so an accidental giant clipboard dump won't stall TTS
+        let text = trimmed.count > 600 ? String(trimmed.prefix(600)) : trimmed
         synthesizingTest = true
         refreshIconAndLabels()
-        postJSON("/say", body: [
-            "text": "Audio channel active. Control returns to \(currentCallsign).",
+
+        var body: [String: Any] = [
+            "text": text,
             "telemetry": ["turn_type": "substantial", "needs_decision": false, "outcome": "success"],
             "volume": String(format: "%.2f", readVolume()),
             "play": true,
-        ]) { [weak self] _ in
+        ]
+        if let m = modeOverride, !m.isEmpty { body["mode"] = m }
+        if let sn = saveName, !sn.isEmpty { body["save_name"] = sn }
+
+        postJSON("/say", body: body) { [weak self] _ in
             self?.synthesizingTest = false
             self?.refreshIconAndLabels()
             self?.pollHistory()
         }
+    }
+
+    @objc private func speakCustomText() {
+        guard daemonUp && !isEffectivelyMuted else { return }
+        NSApp.activate(ignoringOtherApps: true)
+
+        let alert = NSAlert()
+        alert.messageText = "Speak with Multiplicity"
+        alert.informativeText = "Type or paste any text (⌘V) for Multiplicity to synthesize:"
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 158))
+
+        // Scrollable multi-line text view
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 42, width: 380, height: 112))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 364, height: 112))
+        tv.font = NSFont.systemFont(ofSize: 13)
+        tv.isRichText = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.allowsUndo = true
+        scroll.documentView = tv
+        container.addSubview(scroll)
+
+        // Mode picker + optional Save to Custom checkbox
+        let modeLbl = NSTextField(labelWithString: "Mode:")
+        modeLbl.frame = NSRect(x: 0, y: 10, width: 44, height: 20)
+        container.addSubview(modeLbl)
+
+        let modePop = NSPopUpButton(frame: NSRect(x: 46, y: 6, width: 150, height: 26), pullsDown: false)
+        modePop.addItems(withTitles: ["Current (\(currentMode))", "Liquid Mosaic", "Warm Choir", "Solo Voice"])
+        container.addSubview(modePop)
+
+        let saveCheck = NSButton(checkboxWithTitle: "Save to Custom", target: nil, action: nil)
+        saveCheck.frame = NSRect(x: 215, y: 10, width: 155, height: 20)
+        container.addSubview(saveCheck)
+
+        alert.accessoryView = container
+        alert.addButton(withTitle: "Speak")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = tv
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            let text = tv.string
+            let modeMap = [0: "", 1: "mosaic", 2: "choir", 3: "solo"]
+            let modeSel = modeMap[modePop.indexOfSelectedItem] ?? ""
+            let saveName: String? = (saveCheck.state == .on) ? "custom_\(Int(Date().timeIntervalSince1970))" : nil
+            speakArbitraryText(text, modeOverride: modeSel.isEmpty ? nil : modeSel, saveName: saveName)
+        }
+    }
+
+    @objc private func speakClipboard() {
+        guard daemonUp && !isEffectivelyMuted else { return }
+        guard let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !clip.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        speakArbitraryText(clip)
+    }
+
+    @objc private func testVoice() {
+        speakArbitraryText("Audio channel active. Control returns to \(currentCallsign).")
     }
 
     @objc private func quitApp() {
