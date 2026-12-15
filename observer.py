@@ -456,10 +456,6 @@ class AmbientObserver:
         self._speak = speak_fn
         self._get_callsign = get_callsign_fn
 
-        self.config: dict[str, Any] = dict(DEFAULT_OBSERVER_CONFIG)
-        if initial_config:
-            self.update_config(initial_config)
-
         self.memory = MemoryStore(memory_path)
         self.supervisor = SessionSupervisor()
         self.insights: collections.deque[dict[str, Any]] = collections.deque(maxlen=20)
@@ -470,6 +466,10 @@ class AmbientObserver:
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+
+        self.config: dict[str, Any] = dict(DEFAULT_OBSERVER_CONFIG)
+        if initial_config:
+            self.update_config(initial_config)
 
         if self.config["enabled"]:
             self._start_thread()
