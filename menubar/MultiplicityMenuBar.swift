@@ -265,7 +265,7 @@ struct AudioOutDevice {
 // Main Menu Bar Application Delegate
 // =============================================================================
 
-final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate, @unchecked Sendable {
     private let audioPlayer = NativeAudioPlayer()
     private var audioServer: LocalAudioServer!
 
