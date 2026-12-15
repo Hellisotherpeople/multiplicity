@@ -449,6 +449,43 @@ def test_constrained_handoff_always_closes_with_origin():
     )
     assert out3 == "Tests passed across the stack. Returning control to Origin."
     assert any(out3.endswith(c) for c in allowed)
+    assert len(allowed) >= 15
+
+
+def test_manifold_voice_pools_local_global_hybrid(tmp_path: Path):
+    rng = np.random.default_rng(9)
+    embs, names, regs, sources = [], [], [], []
+    for n, r in [("bt", "core"), ("ronin", "core"), ("scorch", "core"), ("legion", "core"),
+                 ("monarch", "core"), ("northstar", "core"), ("ion", "core"), ("tone", "core")]:
+        v = rng.standard_normal(64).astype(np.float32); v *= 17.5 / float(np.linalg.norm(v))
+        embs.append(v); names.append(n); regs.append(r); sources.append("local")
+    for i in range(8):
+        v = rng.standard_normal(64).astype(np.float32); v *= 17.5 / float(np.linalg.norm(v))
+        embs.append(v); names.append(f"g_f_{i}"); regs.append("alto"); sources.append("global")
+        v2 = rng.standard_normal(64).astype(np.float32); v2 *= 17.5 / float(np.linalg.norm(v2))
+        embs.append(v2); names.append(f"g_m_{i}"); regs.append("baritone"); sources.append("global")
+
+    p = tmp_path / "mixed_bank.npz"
+    np.savez(p, embeddings=np.stack(embs), names=np.array(names), registers=np.array(regs),
+             sources=np.array(sources), mean_norm=np.array(17.5, dtype=np.float32))
+    m = td.SpeakerManifold(p)
+    titan_names = {"bt", "ronin", "scorch", "legion", "monarch", "northstar", "ion", "tone"}
+
+    # local pool -> 100% Titans, 50-50 parity
+    s_loc = m.sample_diverse(4, voice_pool="local")
+    assert sum(1 for l, _ in s_loc if l.startswith("F:")) == 2
+    assert all(l.split(":", 1)[1].split("~")[0] in titan_names for l, _ in s_loc)
+
+    # global pool -> 0% Titans, 50-50 parity
+    s_glob = m.sample_diverse(4, voice_pool="global")
+    assert sum(1 for l, _ in s_glob if l.startswith("F:")) == 2
+    assert all(l.split(":", 1)[1].split("~")[0] not in titan_names for l, _ in s_glob)
+
+    # hybrid pool -> guaranteed BOTH local Titans AND global voices in every 4-voice turn!
+    s_hyb = m.sample_diverse(4, voice_pool="hybrid")
+    primaries = [l.split(":", 1)[1].split("~")[0] for l, _ in s_hyb]
+    assert sum(1 for x in primaries if x in titan_names) == 2
+    assert sum(1 for x in primaries if x not in titan_names) == 2
 
 
 def test_reverb_ir_cache_and_all_render_modes():

@@ -138,6 +138,14 @@
         </select>
       </div>
       <div class="row">
+        <label>Voice Pool</label>
+        <select id="cfgPool" onchange="patchConfig({voice_pool: this.value})">
+          <option value="hybrid">Hybrid (All 8 Titans + 64 Global)</option>
+          <option value="local">All 8 Titans Only (Local Refs)</option>
+          <option value="global">Global Manifold Only (64)</option>
+        </select>
+      </div>
+      <div class="row">
         <label>Cohesion <strong id="cohVal">45%</strong></label>
         <input type="range" id="cfgCoh" min="0" max="0.85" step="0.01"
                oninput="document.getElementById('cohVal').textContent=Math.round(this.value*100)+'%'"
@@ -428,6 +436,7 @@ async function refreshAll() {
 
   const cfg = h.config || {};
   document.getElementById('cfgMode').value = cfg.mode || 'mosaic';
+  document.getElementById('cfgPool').value = cfg.voice_pool || 'hybrid';
   document.getElementById('cfgCoh').value = cfg.cohesion ?? 0.45;
   document.getElementById('cohVal').textContent = Math.round((cfg.cohesion ?? 0.45) * 100) + '%';
   document.getElementById('cfgCallsign').value = cfg.callsign || 'Origin';

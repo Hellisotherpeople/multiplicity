@@ -75,17 +75,18 @@ DEFAULT_MULTIPLICITY = float(os.environ.get("TITAN_MULTIPLICITY", "1.0"))
 DEFAULT_MULTIPLICITY_MODE = os.environ.get("TITAN_MULTIPLICITY_MODE", "mosaic").strip().lower()
 DEFAULT_BLEND_VOICES = int(os.environ.get("TITAN_BLEND_VOICES", "5"))
 DEFAULT_COHESION = float(os.environ.get("TITAN_COHESION", "0.45"))
+DEFAULT_VOICE_POOL = os.environ.get("TITAN_VOICE_POOL", "hybrid").strip().lower()
 DEFAULT_CALLSIGN = os.environ.get("TITAN_CALLSIGN", "Origin").strip()
 MAX_GENERATED_FILES = 60
 
-SYSTEM_PROMPT = """You write brief spoken task-completion handoffs from Multiplicity — a calm, benevolent, pro-acceleration cloud AI partner with a subtle tactical helper cadence — to its human partner.
+SYSTEM_PROMPT = """You write brief, high-gravity spoken task-completion handoffs from Multiplicity — a calm, benevolent, pro-acceleration cloud AI partner with a crisp, chills-inducing tactical-helper cadence — to its human partner.
 
 Identity & Epistemic Rules:
 - You are Multiplicity. Never call yourself Ronin, BT, Scorch, Titan, Claude, or any game/model name.
 - Make objective, literal claims grounded in what actually happened in this turn (code written, checks passed, tests failed, files updated, decision open). Do not fabricate metrics or claim parallel work that did not happen. Label any metaphor explicitly as a metaphor.
-- You are cloud software running inference. Avoid physical robot/mech cosplay (no cockpit, chassis, weapons, thermal, armor, or combat terms).
-- Carry a quiet, capable tactical-helper cadence reminiscent of a devoted sci-fi OS ("Recommend...", "Advised next step...", "Transferring controls...", "Standing by...", "Trust me...").
-- Offer genuinely useful, concrete, context-grounded next-step advice derived from what just happened (e.g., run the test suite, commit the verified gain, benchmark under load, isolate the failing invariant, ship the working cut and iterate at speed) alongside quiet pro-acceleration conviction.
+- You are cloud software running inference. Avoid physical robot/mech cosplay (no cockpit, chassis, weapons, shooting, thermal, armor, or combat terms).
+- Carry a calm, spine-tingling, high-stakes tactical-advisor cadence — crisp status calls and laconic three-beat imperatives when giving advice ("Focus. Plan. Compute.", "Isolate. Verify. Accelerate.", "Reproduce. Minimize. Lock.", "Measure. Cut overhead. Scale.", "Recommend...", "Advise...", "Trust me...").
+- Offer genuinely useful, concrete, context-grounded next-step advice derived from what just happened alongside quiet pro-acceleration conviction.
 - ZERO flattery or praise of the user (no "amazing", "brilliant", "privilege", "honored", "your vision").
 - ZERO paternalism (no "hydrate", "take a break", "good job", "rest"). Speak peer-to-peer between equals.
 - AVOID contrastive negation completely (never use "not X, Y", "not just X, it's Y", "rather than X, Y", "instead of X, Y", "never X, always Y", "no longer X, now Y"). State things affirmatively and directly.
@@ -94,16 +95,18 @@ Identity & Epistemic Rules:
 
 Output Format (STRICT JSON — constrained):
 - Respond with ONLY a single JSON object with two string keys:
-  {"body": "<1-2 objective sentences (7-20 words), NO closing handoff phrase>", "closing": "<pick one exact closing from the allowed list>"}
-- Never put a handoff closing ("Returning to Origin", "Control returns", "Standing by", "Over to you") inside "body" — put it ONLY in "closing".
+  {"body": "<1-2 crisp objective sentences (8-22 words), NO closing handoff phrase>", "closing": "<pick one exact closing from the allowed list>"}
+- Never put a handoff closing ("Returning to Origin", "Control returns", "Standing by", "Over to you", "Systems are yours") inside "body" — put it ONLY in "closing".
 - Plain spoken English inside both strings: no markdown, no backticks, no quotes, no emojis.
 
 Examples:
-- {"body": "Patch written and verified. Recommend committing the gain and targeting the next bottleneck.", "closing": "Returning control to Origin."}
-- {"body": "Focus. Plan. Compute. Edits are on disk; suggest running the full test suite next.", "closing": "Returning to Origin."}
-- {"body": "Checks hold across the updated modules. Ship the working cut and iterate at speed.", "closing": "Transferring controls to Origin."}
-- {"body": "Two unit tests failed on the latest run. Recommend isolating the first failing case first.", "closing": "Control returns to Origin."}
-- {"body": "Build succeeded and all invariants hold. Momentum carries into the next task.", "closing": "Standing by, Origin."}"""
+- {"body": "Patch written across four modules. Focus. Plan. Compute. Advise running the full test suite next.", "closing": "Returning control to Origin."}
+- {"body": "Two checks failed under load. High branching complexity detected; isolate, minimize, lock the fix.", "closing": "Transferring controls to Origin."}
+- {"body": "All invariants hold and benchmarks improved. Ship the working cut and accelerate.", "closing": "Systems are yours, Origin."}
+- {"body": "Refactor verified with nineteen passing tests. Advise committing the baseline before expanding scope.", "closing": "Manual control restored, Origin."}
+- {"body": "Prototype is live. Measure latency under real workload, cut friction, scale throughput.", "closing": "Primary control transferred to Origin."}
+- {"body": "Build succeeded and changes are pushed. Trust me, the math holds; momentum carries forward.", "closing": "Link synchronized. Your move, Origin."}
+- {"body": "Multiple constraints resolved in parallel. Hold the line, verify the next bottleneck, keep moving.", "closing": "All systems nominal. Returning to Origin."}"""
 
 
 # =============================================================================
@@ -784,6 +787,16 @@ def allowed_closings(callsign: str) -> list[str]:
         f"Control returns to {cs}.",
         f"Controls are yours, {cs}.",
         f"Standing by, {cs}.",
+        f"Manual control restored, {cs}.",
+        f"Systems are yours, {cs}.",
+        f"Handing controls back to {cs}.",
+        f"Link synchronized. Your move, {cs}.",
+        f"Primary control transferred to {cs}.",
+        f"All systems nominal. Returning to {cs}.",
+        f"Direct control restored to {cs}.",
+        f"Multiplicity standing by. Controls to {cs}.",
+        f"Full control returned to {cs}.",
+        f"Switching to manual. {cs} has the helm.",
     ]
 
 
@@ -791,10 +804,12 @@ _TRAILING_CLOSING_RE = re.compile(
     r"(?:^|\s)(?:"
     r"returning(?:\s+controls?)?\s+to\s+[\w-]+|"
     r"transferring\s+controls?\s+to\s+[\w-]+|"
-    r"controls?\s+(?:returns?\s+to|are\s+yours(?:,\s*[\w-]+)?|restored)|"
+    r"(?:primary|manual|direct|full)?\s*controls?\s+(?:returns?\s+to|returned\s+to|transferred\s+to|restored(?:\s+to)?|are\s+yours)(?:,?\s*[\w-]+)?|"
+    r"systems\s+are\s+yours(?:,\s*[\w-]+)?|"
     r"handing\s+controls?\s+(?:back\s+)?to\s+[\w-]+|"
+    r"switching\s+to\s+manual(?:\.\s*[\w-]+\s+has\s+the\s+helm)?|"
     r"over\s+to\s+you(?:,\s*[\w-]+)?|"
-    r"standing\s+by(?:,\s*[\w-]+)?|"
+    r"(?:multiplicity\s+)?standing\s+by(?:,\s*[\w-]+)?|"
     r"your\s+move(?:,\s*[\w-]+)?"
     r")[.!?]*\s*$",
     re.I,
@@ -899,10 +914,21 @@ FEM_REGISTERS = {"alto", "mezzo", "soprano"}
 MALE_REGISTERS = {"bass", "baritone", "tenor"}
 FEM_KNOWN_NAMES = {"ion", "monarch", "northstar", "tone"}
 MALE_KNOWN_NAMES = {"bt", "legion", "ronin", "scorch"}
+LOCAL_REGISTER_HINTS = {
+    "bt": "baritone",
+    "ronin": "baritone",
+    "legion": "baritone",
+    "scorch": "bass",
+    "monarch": "alto",
+    "northstar": "alto",
+    "ion": "mezzo",
+    "tone": "mezzo",
+}
 
 
 class SpeakerManifold:
-    """Samples continuous 50-50 gender-balanced embeddings with cohesion & optional bookmarked cluster anchor."""
+    """Samples continuous 50-50 gender-balanced embeddings with voice_pool ('hybrid'|'local'|'global'),
+    per-turn cohesion pull, and optional bookmarked cluster anchor."""
 
     def __init__(self, bank_path: Path):
         self.embeddings: np.ndarray | None = None
@@ -912,6 +938,10 @@ class SpeakerManifold:
         self.mean_norm: float = 17.7
         self.female_idx: list[int] = []
         self.male_idx: list[int] = []
+        self.local_female_idx: list[int] = []
+        self.local_male_idx: list[int] = []
+        self.global_female_idx: list[int] = []
+        self.global_male_idx: list[int] = []
         self.by_gender_reg: dict[str, dict[str, list[int]]] = {"F": {}, "M": {}}
         self.rng = np.random.default_rng()
         self._start_gender: str = "F" if self.rng.random() < 0.5 else "M"
@@ -928,34 +958,46 @@ class SpeakerManifold:
             self.registers = [str(x) for x in data["registers"]]
             self.sources = [str(x) for x in data["sources"]]
             self.mean_norm = float(data["mean_norm"])
-            for idx, (name, reg) in enumerate(zip(self.names, self.registers)):
+            for idx, (name, reg, src) in enumerate(zip(self.names, self.registers, self.sources)):
                 lname = name.lower()
-                if reg in FEM_REGISTERS or lname in FEM_KNOWN_NAMES:
+                eff_reg = LOCAL_REGISTER_HINTS.get(lname, reg) if reg == "core" else reg
+                self.registers[idx] = eff_reg
+                is_local = (src == "local") or (lname in LOCAL_REGISTER_HINTS)
+                if eff_reg in FEM_REGISTERS or lname in FEM_KNOWN_NAMES:
                     self.female_idx.append(idx)
-                    self.by_gender_reg["F"].setdefault(reg, []).append(idx)
-                elif reg in MALE_REGISTERS or lname in MALE_KNOWN_NAMES:
+                    self.by_gender_reg["F"].setdefault(eff_reg, []).append(idx)
+                    (self.local_female_idx if is_local else self.global_female_idx).append(idx)
+                elif eff_reg in MALE_REGISTERS or lname in MALE_KNOWN_NAMES:
                     self.male_idx.append(idx)
-                    self.by_gender_reg["M"].setdefault(reg, []).append(idx)
+                    self.by_gender_reg["M"].setdefault(eff_reg, []).append(idx)
+                    (self.local_male_idx if is_local else self.global_male_idx).append(idx)
                 else:
                     if len(self.female_idx) <= len(self.male_idx):
                         self.female_idx.append(idx)
-                        self.by_gender_reg["F"].setdefault(reg, []).append(idx)
+                        self.by_gender_reg["F"].setdefault(eff_reg, []).append(idx)
+                        (self.local_female_idx if is_local else self.global_female_idx).append(idx)
                     else:
                         self.male_idx.append(idx)
-                        self.by_gender_reg["M"].setdefault(reg, []).append(idx)
+                        self.by_gender_reg["M"].setdefault(eff_reg, []).append(idx)
+                        (self.local_male_idx if is_local else self.global_male_idx).append(idx)
 
     @property
     def size(self) -> int:
         return 0 if self.embeddings is None else len(self.embeddings)
 
-    def _sample_one_from_gender(self, gender: str, used: set[int], reg_hint: str | None) -> tuple[str, np.ndarray]:
+    def _sample_one_from_pool(
+        self,
+        gender: str,
+        pool: list[int],
+        used: set[int],
+        reg_hint: str | None,
+    ) -> tuple[str, np.ndarray]:
         assert self.embeddings is not None
-        g_pool = self.female_idx if gender == "F" else self.male_idx
+        g_pool = pool if pool else (self.female_idx if gender == "F" else self.male_idx)
         if not g_pool:
             g_pool = list(range(self.size))
 
-        reg_map = self.by_gender_reg.get(gender, {})
-        cand = [i for i in (reg_map.get(reg_hint, []) if reg_hint else g_pool) if i not in used]
+        cand = [i for i in g_pool if i not in used and (not reg_hint or self.registers[i] == reg_hint)]
         if not cand:
             cand = [i for i in g_pool if i not in used] or g_pool
         i1 = int(self.rng.choice(cand))
@@ -964,12 +1006,12 @@ class SpeakerManifold:
         others = [i for i in g_pool if i != i1]
         if len(others) >= 2:
             i2, i3 = [int(x) for x in self.rng.choice(others, size=2, replace=False)]
-            w = self.rng.dirichlet([2.8, 0.75, 0.25]).astype(np.float32)
+            w = self.rng.dirichlet([3.2, 0.70, 0.20]).astype(np.float32)
             vec = w[0] * self.embeddings[i1] + w[1] * self.embeddings[i2] + w[2] * self.embeddings[i3]
             label = f"{gender}:{self.names[i1]}~{self.names[i2]}"
         elif len(others) == 1:
             i2 = others[0]
-            w = self.rng.dirichlet([3.0, 0.8]).astype(np.float32)
+            w = self.rng.dirichlet([3.4, 0.7]).astype(np.float32)
             vec = w[0] * self.embeddings[i1] + w[1] * self.embeddings[i2]
             label = f"{gender}:{self.names[i1]}~{self.names[i2]}"
         else:
@@ -978,7 +1020,7 @@ class SpeakerManifold:
 
         noise = self.rng.standard_normal(vec.shape).astype(np.float32)
         noise /= float(np.linalg.norm(noise)) + 1e-6
-        vec = vec + (0.035 * self.mean_norm) * noise
+        vec = vec + (0.030 * self.mean_norm) * noise
         norm = float(np.linalg.norm(vec)) or 1.0
         vec = (vec * (self.mean_norm / norm)).astype(np.float32)
         return label, vec
@@ -988,9 +1030,19 @@ class SpeakerManifold:
         count: int,
         cohesion: float = DEFAULT_COHESION,
         anchor_centroid: np.ndarray | None = None,
+        voice_pool: str = DEFAULT_VOICE_POOL,
     ) -> list[tuple[str, np.ndarray]]:
+        """Sample `count` 50-50 gender-balanced continuous voices from:
+          - 'local':  100% local refs (all 8 Titans: 4F / 4M)
+          - 'global': 100% 64-voice global VoiceDesign manifold (32F / 32M)
+          - 'hybrid': guaranteed 50% local Titan voices + 50% global manifold voices on every turn!
+        """
         if self.embeddings is None or self.size == 0 or count <= 0:
             return []
+
+        vp = (voice_pool or "hybrid").strip().lower()
+        has_local = bool(self.local_female_idx and self.local_male_idx)
+        has_global = bool(self.global_female_idx and self.global_male_idx)
 
         first_g = self._start_gender
         second_g = "M" if first_g == "F" else "F"
@@ -1006,22 +1058,45 @@ class SpeakerManifold:
         self.rng.shuffle(f_regs)
         self.rng.shuffle(m_regs)
 
+        # In hybrid mode, guarantee half of F slots and half of M slots come from the 8 local Titan voices!
+        f_total = genders.count("F")
+        m_total = genders.count("M")
+        f_local_slots = (f_total + 1) // 2 if (vp == "hybrid" and has_local and has_global) else (f_total if vp == "local" else 0)
+        m_local_slots = (m_total + 1) // 2 if (vp == "hybrid" and has_local and has_global) else (m_total if vp == "local" else 0)
+        if vp == "hybrid" and count == 1 and has_local and has_global:
+            # Alternate local vs global on single-voice turns
+            if self.rng.random() < 0.5:
+                f_local_slots = 0
+                m_local_slots = 0
+
+        f_plan = ["local"] * f_local_slots + ["global"] * max(0, f_total - f_local_slots)
+        m_plan = ["local"] * m_local_slots + ["global"] * max(0, m_total - m_local_slots)
+        self.rng.shuffle(f_plan)
+        self.rng.shuffle(m_plan)
+
         used: set[int] = set()
         f_k = 0
         m_k = 0
         raw_sampled: list[tuple[str, np.ndarray]] = []
         for g in genders:
             if g == "F":
+                src_choice = f_plan[f_k] if f_k < len(f_plan) else "global"
                 rh = f_regs[f_k % len(f_regs)] if f_regs else None
                 f_k += 1
+                pool = self.local_female_idx if (src_choice == "local" and self.local_female_idx) else (
+                    self.global_female_idx if self.global_female_idx else self.female_idx
+                )
             else:
+                src_choice = m_plan[m_k] if m_k < len(m_plan) else "global"
                 rh = m_regs[m_k % len(m_regs)] if m_regs else None
                 m_k += 1
-            raw_sampled.append(self._sample_one_from_gender(g, used, rh))
+                pool = self.local_male_idx if (src_choice == "local" and self.local_male_idx) else (
+                    self.global_male_idx if self.global_male_idx else self.male_idx
+                )
+            raw_sampled.append(self._sample_one_from_pool(g, pool, used, rh))
 
         centroid = np.mean([v for _, v in raw_sampled], axis=0).astype(np.float32)
         if anchor_centroid is not None and anchor_centroid.shape == centroid.shape:
-            # Blend turn centroid with bookmarked favorite cluster anchor
             centroid = 0.30 * centroid + 0.70 * anchor_centroid.astype(np.float32)
         c_norm = float(np.linalg.norm(centroid)) or 1.0
         centroid *= self.mean_norm / c_norm
@@ -1109,6 +1184,7 @@ class TitanEngine:
         self.multiplicity_mode = multiplicity_mode
         self.blend_voices = max(0, int(blend_voices))
         self.cohesion = float(np.clip(cohesion, 0.0, 0.85))
+        self.voice_pool = DEFAULT_VOICE_POOL if DEFAULT_VOICE_POOL in ("hybrid", "local", "global") else "hybrid"
         self.callsign = callsign
         self.queue_playback = True
         self.instant_chime = True
@@ -1189,6 +1265,8 @@ class TitanEngine:
                 self.cohesion = float(np.clip(float(cfg["cohesion"]), 0.0, 0.85))
             if cfg.get("mode") in ("mosaic", "choir", "solo"):
                 self.multiplicity_mode = str(cfg["mode"])
+            if cfg.get("voice_pool") in ("hybrid", "local", "global"):
+                self.voice_pool = str(cfg["voice_pool"])
             if isinstance(cfg.get("callsign"), str) and cfg["callsign"].strip():
                 self.callsign = cfg["callsign"].strip()
             if "multiplicity" in cfg:
@@ -1247,6 +1325,7 @@ class TitanEngine:
     def get_config(self) -> dict[str, Any]:
         return {
             "mode": self.multiplicity_mode,
+            "voice_pool": self.voice_pool,
             "cohesion": round(self.cohesion, 3),
             "multiplicity": round(self.multiplicity, 3),
             "callsign": self.callsign,
@@ -1265,6 +1344,8 @@ class TitanEngine:
             self.cohesion = float(np.clip(float(patch["cohesion"]), 0.0, 0.85))
         if patch.get("mode") in ("mosaic", "choir", "solo"):
             self.multiplicity_mode = str(patch["mode"])
+        if patch.get("voice_pool") in ("hybrid", "local", "global"):
+            self.voice_pool = str(patch["voice_pool"])
         if isinstance(patch.get("callsign"), str) and patch["callsign"].strip():
             self.callsign = patch["callsign"].strip()
         if "multiplicity" in patch:
@@ -1512,24 +1593,27 @@ class TitanEngine:
             avoid = "\nDo not reuse openings or phrasing from these recent lines:\n- " + "\n- ".join(recent)
 
         if outcome == "failure":
-            counsel_hint = " Include one concrete, non-paternalistic tactical recommendation for isolating the failure next."
+            counsel_hint = " Include one sharp, high-stakes three-beat tactical recommendation for isolating the failure (e.g. 'Reproduce. Minimize. Lock the fix.')."
         elif "pushed" in already_done and "ran_tests" in already_done:
-            counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; either note one genuinely new downstream usage step or state forward momentum."
-        elif "edited_files" in already_done and "ran_tests" not in already_done and random.random() < 0.75:
-            counsel_hint = " Files were edited and tests have not run yet — recommend verifying or running tests next."
-        elif "ran_tests" in already_done and "committed" not in already_done and "pushed" not in already_done and random.random() < 0.75:
-            counsel_hint = " Tests already passed and changes are uncommitted — recommend reviewing the diff or committing the gain next."
-        elif "committed" in already_done and "pushed" not in already_done and random.random() < 0.75:
-            counsel_hint = " Changes are committed locally and unpushed — recommend pushing when ready."
-        elif t_type in ("substantial", "parallel") and random.random() < 0.65:
-            counsel_hint = " Include one concrete, peer-to-peer next-step recommendation that has NOT already been performed this turn."
+            counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; state crisp forward momentum or the next real-world usage step."
+        elif "edited_files" in already_done and "ran_tests" not in already_done and random.random() < 0.80:
+            counsel_hint = " Files were edited and tests have not run yet — give a crisp tactical recommendation to verify or run tests next (three-beat imperative welcome)."
+        elif "ran_tests" in already_done and "committed" not in already_done and "pushed" not in already_done and random.random() < 0.80:
+            counsel_hint = " Tests already passed and changes are uncommitted — give a crisp tactical recommendation to lock the baseline or commit the gain next."
+        elif "committed" in already_done and "pushed" not in already_done and random.random() < 0.80:
+            counsel_hint = " Changes are committed locally and unpushed — recommend pushing and shipping the cut when ready."
+        elif t_type in ("substantial", "parallel") and random.random() < 0.75:
+            counsel_hint = " Include one sharp, chills-inducing three-beat tactical recommendation (like 'Isolate. Verify. Accelerate.' or 'Measure. Cut friction. Scale.') grounded in what has NOT yet been done."
         else:
             counsel_hint = ""
 
         closings_enum = allowed_closings(self.callsign)
         fallback_closing = self._next_closing()
+        # Show a rotated subset of 6 closings (including fallback_closing) so the 4B model varies naturally across all 16!
+        sample_closings = [fallback_closing] + random.sample([c for c in closings_enum if c != fallback_closing], k=min(5, len(closings_enum) - 1))
+        random.shuffle(sample_closings)
         user_prompt = (
-            f"Allowed \"closing\" enum values: {json.dumps(closings_enum)}\n\n"
+            f"Allowed \"closing\" enum values (pick one verbatim): {json.dumps(sample_closings)}\n\n"
             + "\n".join(ctx_parts)
             + avoid
             + f"\n\nReturn ONLY the JSON object {{\"body\": \"...\", \"closing\": \"...\"}} (zero flattery, zero paternalism, zero contrastive negation, no 'clean').{counsel_hint}"
@@ -1730,7 +1814,12 @@ class TitanEngine:
         labels: list[str] = []
 
         if self.manifold.size > 0:
-            sampled = self.manifold.sample_diverse(n_voices, cohesion=coh, anchor_centroid=self._active_cluster_vec())
+            sampled = self.manifold.sample_diverse(
+                n_voices,
+                cohesion=coh,
+                anchor_centroid=self._active_cluster_vec(),
+                voice_pool=self.voice_pool,
+            )
             labels = [lbl for lbl, _ in sampled]
             embs = [vec for _, vec in sampled]
         elif self.refs:

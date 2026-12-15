@@ -278,6 +278,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var cohesionSlider: NSSlider!
 
     private var modeItems: [String: NSMenuItem] = [:]
+    private var poolItems: [String: NSMenuItem] = [:]
     private var autoMuteMicItem: NSMenuItem!
     private var unplugPauseItem: NSMenuItem!
     private var dndMuteItem: NSMenuItem!
@@ -342,6 +343,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var synthesizingTest = false
 
     private var currentMode = "mosaic"
+    private var currentVoicePool = "hybrid"
     private var currentCohesion = 0.45
     private var currentCallsign = "Origin"
     private var currentTemp = 0.95
@@ -788,6 +790,21 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         modeParent.submenu = modeSub
         menu.addItem(modeParent)
 
+        // Voice Pool submenu (Hybrid: Titans + Global | All 8 Titans Only | Global 64 Only)
+        let poolParent = NSMenuItem(title: "Voice Pool", action: nil, keyEquivalent: "")
+        let poolSub = NSMenu()
+        for (key, label) in [
+            ("hybrid", "Hybrid (All 8 Titans + 64 Global)"),
+            ("local", "All 8 Titans Only (Local Refs)"),
+            ("global", "Global Manifold Only (64)"),
+        ] {
+            let pi = NSMenuItem(title: label, action: #selector(selectVoicePool(_:)), keyEquivalent: "")
+            pi.target = self; pi.representedObject = key
+            poolSub.addItem(pi); poolItems[key] = pi
+        }
+        poolParent.submenu = poolSub
+        menu.addItem(poolParent)
+
         // Saved Voice Clusters submenu
         let clustParent = NSMenuItem(title: "Voice Clusters", action: nil, keyEquivalent: "")
         clustersMenu = NSMenu()
@@ -1109,6 +1126,10 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             item.state = (k == currentMode) ? .on : .off
             item.isEnabled = daemonUp
         }
+        for (k, item) in poolItems {
+            item.state = (k == currentVoicePool) ? .on : .off
+            item.isEnabled = daemonUp
+        }
 
         autoMuteMicItem.state = prefAutoMuteMic ? .on : .off
         unplugPauseItem.state = prefPauseOnUnplug ? .on : .off
@@ -1278,6 +1299,7 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 self.savedClusters = clusters
                 if let cfg = cfg {
                     if let m = cfg["mode"] as? String { self.currentMode = m }
+                    if let vp = cfg["voice_pool"] as? String { self.currentVoicePool = vp }
                     if let c = cfg["cohesion"] as? Double { self.currentCohesion = c }
                     if let cs = cfg["callsign"] as? String { self.currentCallsign = cs }
                     if let t = cfg["temp"] as? Double { self.currentTemp = t }
@@ -1341,6 +1363,12 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         guard let key = sender.representedObject as? String else { return }
         currentMode = key; refreshIconAndLabels()
         postJSON("/config", body: ["mode": key])
+    }
+
+    @objc private func selectVoicePool(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        currentVoicePool = key; refreshIconAndLabels()
+        postJSON("/config", body: ["voice_pool": key])
     }
 
     @objc private func selectOutputDevice(_ sender: NSMenuItem) {
