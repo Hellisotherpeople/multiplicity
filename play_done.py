@@ -142,10 +142,24 @@ def _extract_text(content: object) -> str:
     return ""
 
 
-def _tool_uses(content: object) -> list[str]:
+def _tool_use_blocks(content: object) -> list[dict[str, Any]]:
     if not isinstance(content, list):
         return []
-    return [str(b.get("name", "")) for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    return [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+
+
+def _detect_bash_actions(cmd: str, done: set[str]) -> None:
+    c = cmd.lower()
+    if re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|pnpm\s+test|yarn\s+test|go\s+test|vitest|jest|ctest|test_)\b", c):
+        done.add("ran_tests")
+    if re.search(r"\bgit\s+commit\b", c):
+        done.add("committed")
+    if re.search(r"\b(git\s+push|gh\s+pr\s+create|gh\s+release\s+create)\b", c):
+        done.add("pushed")
+    if re.search(r"\b(swiftc|cargo\s+build|npm\s+run\s+build|make\b|docker\s+build|install\.sh|install_menubar\.sh)\b", c):
+        done.add("built_and_installed")
+    if re.search(r"\b(benchmark|bench|profile|timeit)\b", c):
+        done.add("benchmarked")
 
 
 def _ends_with_question(text: str) -> bool:
@@ -203,6 +217,7 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     asked_user = False
     last_tool_errored = False
     saw_tool_result = False
+    already_done: set[str] = set()
     end_ts: float | None = None
     start_ts: float | None = None
 
@@ -231,13 +246,19 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
                 if role == "assistant":
                     if end_ts is None and ts is not None:
                         end_ts = ts
-                    t_names = _tool_uses(content)
-                    if t_names:
-                        tool_calls += len(t_names)
-                        parallel_max = max(parallel_max, len(t_names))
-                        for tn in t_names:
+                    blocks = _tool_use_blocks(content)
+                    if blocks:
+                        tool_calls += len(blocks)
+                        parallel_max = max(parallel_max, len(blocks))
+                        for blk in blocks:
+                            tn = str(blk.get("name", ""))
                             if tn in ("Edit", "Write", "NotebookEdit"):
                                 edit_calls += 1
+                                already_done.add("edited_files")
+                            elif tn == "Bash":
+                                inp = blk.get("input")
+                                if isinstance(inp, dict) and isinstance(inp.get("command"), str):
+                                    _detect_bash_actions(inp["command"], already_done)
                             if tn in ("Agent", "Workflow"):
                                 parallel_max = max(parallel_max, 2)
                             if tn == "AskUserQuestion":
@@ -246,7 +267,6 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
                         raw_assistant = txt
                         last_assistant = _strip_noise(txt)[:700]
                 elif role == "user":
-                    # Check the most recent tool_result (reversed scan = first one we encounter)
                     if not saw_tool_result and isinstance(content, list) and any(
                         isinstance(b, dict) and b.get("type") == "tool_result" for b in content
                     ):
@@ -263,6 +283,15 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
     if not last_assistant and isinstance(hook_payload.get("last_assistant_message"), str):
         raw_assistant = hook_payload["last_assistant_message"]
         last_assistant = _strip_noise(raw_assistant)[:700]
+
+    # Also infer completed actions from the final assistant reply text (covers fallback/direct payloads)
+    low_a = raw_assistant.lower()
+    if re.search(r"\b(pushed to|git push|pushed .* to github|synced with origin/main)\b", low_a):
+        already_done.update({"committed", "pushed"})
+    if re.search(r"\b(\d+/\d+ passed|\d+ passed|all tests? pass|pytest passed)\b", low_a):
+        already_done.add("ran_tests")
+    if re.search(r"\b(installed and launched|reloaded|compiled|live now)\b", low_a):
+        already_done.add("built_and_installed")
 
     needs_decision = asked_user or _ends_with_question(raw_assistant)
     is_failure = last_tool_errored or _text_signals_failure(raw_assistant)
@@ -285,6 +314,7 @@ def extract_turn_context(hook_payload: dict[str, Any]) -> dict[str, Any]:
         "parallel_max": parallel_max,
         "assistant_chars": assistant_chars,
         "needs_decision": needs_decision,
+        "already_done": sorted(already_done),
     }
     if turn_seconds is not None:
         telemetry["turn_seconds"] = turn_seconds

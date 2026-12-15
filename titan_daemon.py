@@ -1281,6 +1281,10 @@ class TitanEngine:
         ctx_parts.append(
             f"Turn telemetry: outcome={outcome}, type={t_type}, tool_calls={t_calls}, file_edits={e_calls}, awaiting_decision={needs_dec}"
         )
+        already_done = set(telemetry.get("already_done") or [])
+        if already_done:
+            ctx_parts.append("ALREADY COMPLETED THIS TURN (do NOT recommend doing any of these again): " + ", ".join(sorted(already_done)))
+
         if user_text:
             ctx_parts.append(f"User request: {user_text[:450]}")
         if assistant_text:
@@ -1290,11 +1294,19 @@ class TitanEngine:
         if recent:
             avoid = "\nDo not reuse openings or phrasing from these recent lines:\n- " + "\n- ".join(recent)
 
-        include_counsel = (t_type in ("substantial", "parallel") or outcome == "failure") and random.random() < 0.70
+        # Compute deterministic next-step gap so the LLM never recommends something already finished!
         if outcome == "failure":
-            counsel_hint = " Include one concrete, non-paternalistic tactical recommendation for diagnosing or isolating the failure next."
-        elif include_counsel:
-            counsel_hint = " Include one concrete, peer-to-peer next-step recommendation grounded in what just finished (using a subtle tactical-helper cadence like 'Recommend...' or 'Suggest...' and forward-momentum poise)."
+            counsel_hint = " Include one concrete, non-paternalistic tactical recommendation for isolating the failure next."
+        elif "pushed" in already_done and "ran_tests" in already_done:
+            counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; either note one genuinely new downstream usage step or simply state forward momentum and hand control back."
+        elif "edited_files" in already_done and "ran_tests" not in already_done and random.random() < 0.75:
+            counsel_hint = " Files were edited and tests have not run yet — recommend verifying or running tests next."
+        elif "ran_tests" in already_done and "committed" not in already_done and "pushed" not in already_done and random.random() < 0.75:
+            counsel_hint = " Tests already passed and changes are uncommitted — recommend reviewing the diff or committing the gain next."
+        elif "committed" in already_done and "pushed" not in already_done and random.random() < 0.75:
+            counsel_hint = " Changes are committed locally and unpushed — recommend pushing when ready."
+        elif t_type in ("substantial", "parallel") and random.random() < 0.65:
+            counsel_hint = " Include one concrete, peer-to-peer next-step recommendation that has NOT already been performed this turn (never suggest an action listed in ALREADY COMPLETED THIS TURN)."
         else:
             counsel_hint = ""
 

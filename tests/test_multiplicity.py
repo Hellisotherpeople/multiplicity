@@ -234,6 +234,28 @@ def test_telemetry_failure_outcome(tmp_path: Path):
     ])
     ctx = play_done.extract_turn_context({"transcript_path": str(tp)})
     assert ctx["telemetry"]["outcome"] == "failure"
+    assert "ran_tests" in ctx["telemetry"]["already_done"]
+
+
+def test_telemetry_tracks_already_done_actions(tmp_path: Path):
+    tp = _write_transcript(tmp_path, [
+        {"type": "user", "timestamp": "2026-12-14T07:00:00Z", "message": {"role": "user", "content": "Fix, test, commit, and push."}},
+        {
+            "type": "assistant",
+            "timestamp": "2026-12-14T07:00:05Z",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "pytest -q && git commit -m fix && git push origin main"}},
+                ],
+            },
+        },
+        {"type": "assistant", "timestamp": "2026-12-14T07:00:15Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Fixed, tested, and pushed."}]}},
+    ])
+    ctx = play_done.extract_turn_context({"transcript_path": str(tp)})
+    done = set(ctx["telemetry"]["already_done"])
+    assert {"edited_files", "ran_tests", "committed", "pushed"}.issubset(done)
 
 
 def test_saved_cluster_anchor_pulls_manifold(tmp_path: Path):
