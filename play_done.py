@@ -394,6 +394,14 @@ def main() -> int:
     ctx = extract_turn_context(payload)
     telem = ctx["telemetry"]
     outcome = str(telem.get("outcome", "success"))
+    project = str(ctx.get("project", ""))
+
+    # Per-project profile check (e.g., quiet chime-only mode in work repos)
+    proj_profiles = cfg.get("projects") if isinstance(cfg.get("projects"), dict) else {}
+    proj_cfg = proj_profiles.get(project) if isinstance(proj_profiles.get(project), dict) else {}
+    if proj_cfg.get("chime_only") is True:
+        play_instant_chime(outcome, volume=vol)
+        return 0
 
     # Minimum turn duration threshold: if configured > 0 and turn was shorter, play only the soft chime
     min_secs = float(cfg.get("min_turn_seconds", 0.0) or 0.0)

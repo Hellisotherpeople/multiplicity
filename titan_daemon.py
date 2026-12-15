@@ -830,6 +830,10 @@ class SpeakerManifold:
         self.rng = np.random.default_rng()
         self._start_gender: str = "F" if self.rng.random() < 0.5 else "M"
         self.last_centroid: np.ndarray | None = None
+        self._pca_mean: np.ndarray | None = None
+        self._pca_comps: np.ndarray | None = None
+        self._pca_scale: np.ndarray | None = None
+        self._pca_points: list[dict[str, Any]] = []
 
         if bank_path.exists():
             data = np.load(str(bank_path), allow_pickle=False)
@@ -949,6 +953,48 @@ class SpeakerManifold:
 
         return raw_sampled
 
+    def _ensure_pca(self) -> None:
+        if self._pca_points or self.embeddings is None or self.size < 3:
+            return
+        X = self.embeddings.astype(np.float32)
+        mean = X.mean(axis=0)
+        Xc = X - mean
+        # Compact SVD for 2D manifold coordinates
+        _u, _s, vt = np.linalg.svd(Xc, full_matrices=False)
+        comps = vt[:2].astype(np.float32)  # [2, D]
+        coords = Xc @ comps.T              # [N, 2]
+        scale = np.maximum(np.abs(coords).max(axis=0), 1e-4).astype(np.float32)
+        normed = coords / scale
+        fset = set(self.female_idx)
+        pts = []
+        for i in range(self.size):
+            pts.append({
+                "name": self.names[i],
+                "gender": "F" if i in fset else "M",
+                "register": self.registers[i],
+                "x": round(float(normed[i, 0]), 4),
+                "y": round(float(normed[i, 1]), 4),
+            })
+        self._pca_mean = mean
+        self._pca_comps = comps
+        self._pca_scale = scale
+        self._pca_points = pts
+
+    def pca_map(self) -> dict[str, Any]:
+        self._ensure_pca()
+        return {"count": self.size, "points": self._pca_points}
+
+    def vector_from_pca(self, x: float, y: float) -> np.ndarray:
+        self._ensure_pca()
+        if self._pca_mean is None or self._pca_comps is None or self._pca_scale is None:
+            raise RuntimeError("Manifold unavailable for PCA reconstruction")
+        xy = np.array([float(x), float(y)], dtype=np.float32) * self._pca_scale
+        vec = self._pca_mean + xy @ self._pca_comps
+        nrm = float(np.linalg.norm(vec)) or 1.0
+        vec = (vec * (self.mean_norm / nrm)).astype(np.float32)
+        self.last_centroid = vec
+        return vec
+
 
 # =============================================================================
 # Core Engine, Pipelined Playback, Saved Clusters, Live Config & HTTP Server
@@ -984,6 +1030,7 @@ class TitanEngine:
         self.pipeline_sentences = True
         self.active_cluster: str | None = None
         self.saved_clusters: dict[str, list[float]] = {}
+        self.project_profiles: dict[str, dict[str, Any]] = {}
         self._observer_cfg_loaded: dict[str, Any] = dict(DEFAULT_OBSERVER_CONFIG)
 
         self._load_persisted_config()
@@ -1075,6 +1122,10 @@ class TitanEngine:
                 self.active_cluster = str(ac).strip() if isinstance(ac, str) and ac.strip() else None
             if isinstance(cfg.get("observer"), dict):
                 self._observer_cfg_loaded = {**DEFAULT_OBSERVER_CONFIG, **cfg["observer"]}
+            if isinstance(cfg.get("projects"), dict):
+                self.project_profiles = {
+                    str(k): v for k, v in cfg["projects"].items() if isinstance(v, dict)
+                }
         except Exception as e:
             print(f"[titan-daemon] Config load skipped: {e}", flush=True)
 
@@ -1118,6 +1169,7 @@ class TitanEngine:
             "temp": round(self.temp, 3),
             "min_p": round(self.min_p, 3),
             "active_cluster": self.active_cluster,
+            "projects": self.project_profiles,
         }
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -1147,6 +1199,10 @@ class TitanEngine:
                 self.active_cluster = None
             elif str(ac) in self.saved_clusters:
                 self.active_cluster = str(ac)
+        if isinstance(patch.get("projects"), dict):
+            self.project_profiles = {
+                str(k).strip(): v for k, v in patch["projects"].items() if str(k).strip() and isinstance(v, dict)
+            }
         self._save_persisted_config()
         return self.get_config()
 
@@ -1626,15 +1682,23 @@ class TitanEngine:
 
     def handle_speak(self, payload: dict[str, Any]) -> dict[str, Any]:
         telemetry = payload.get("telemetry") if isinstance(payload.get("telemetry"), dict) else {}
+        project = str(payload.get("project", "")).strip()
+        pprof = self.project_profiles.get(project, {}) if project else {}
+
+        orig_callsign = self.callsign
+        if isinstance(pprof.get("callsign"), str) and pprof["callsign"].strip():
+            self.callsign = pprof["callsign"].strip()
+
         self._synth_active += 1
         try:
             text, llm_s = self.generate_line(
                 str(payload.get("user", "")),
                 str(payload.get("assistant", "")),
-                str(payload.get("project", "")),
+                project,
                 telemetry,
             )
         finally:
+            self.callsign = orig_callsign
             self._synth_active = max(0, self._synth_active - 1)
 
         stamp = int(time.time() * 1000)
@@ -1643,10 +1707,10 @@ class TitanEngine:
         dur, tts_s, voices_used = self.synthesize(
             text,
             out_path,
-            multiplicity=payload.get("multiplicity"),
-            multiplicity_mode=payload.get("mode"),
+            multiplicity=payload.get("multiplicity", pprof.get("multiplicity")),
+            multiplicity_mode=payload.get("mode", pprof.get("mode")),
             blend_count=payload.get("blend_voices"),
-            cohesion=payload.get("cohesion"),
+            cohesion=payload.get("cohesion", pprof.get("cohesion")),
             telemetry=telemetry,
             play_pipelined=want_play,
             volume=payload.get("volume"),
@@ -1781,6 +1845,31 @@ class TitanEngine:
         self.play_async(wav, payload.get("volume"))
         return {"replayed": str(wav)}
 
+    def handle_manifold_audition(self, payload: dict[str, Any]) -> dict[str, Any]:
+        x = float(payload.get("x", 0.0))
+        y = float(payload.get("y", 0.0))
+        vec = self.manifold.vector_from_pca(x, y)
+        saved_name = None
+        if payload.get("save_cluster"):
+            res = self.save_current_cluster(str(payload["save_cluster"]))
+            saved_name = res["saved"]
+        if not payload.get("play", True):
+            return {"x": x, "y": y, "saved_cluster": saved_name}
+        text = str(payload.get("text") or f"Manifold point auditioned. Returning to {self.callsign}.").strip()
+        out_path = GEN_DIR / f"{int(time.time() * 1000)}_pca.wav"
+        self._synth_active += 1
+        try:
+            dur, tts_s = self._render_with_embeddings(
+                text, [vec], None, out_path,
+                temperature=0.62, mult=self.multiplicity, mode="solo",
+                turn_type="quick", open_q=False, outcome="success",
+            )
+        finally:
+            self._synth_active = max(0, self._synth_active - 1)
+        self.play_async(out_path, payload.get("volume"))
+        self.prune_generated()
+        return {"x": x, "y": y, "wav": str(out_path), "duration_s": round(dur, 2), "tts_s": round(tts_s, 2), "saved_cluster": saved_name}
+
     def handle_pin(self, payload: dict[str, Any]) -> dict[str, Any]:
         wav_s = payload.get("wav")
         if not wav_s and self.history:
@@ -1808,7 +1897,32 @@ def make_handler(engine: TitanEngine):
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_bytes(self, code: int, data: bytes, ctype: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_GET(self) -> None:
+            if self.path in ("/", "/index.html"):
+                dash = Path(__file__).resolve().parent / "dashboard.html"
+                if not dash.exists():
+                    dash = BASE / "dashboard.html"
+                if dash.exists():
+                    self._send_bytes(200, dash.read_bytes(), "text/html; charset=utf-8")
+                else:
+                    self._send(404, {"error": "dashboard.html not found"})
+                return
+            if self.path.startswith("/wav/"):
+                from urllib.parse import unquote
+                fname = Path(unquote(self.path[5:])).name
+                wav = GEN_DIR / fname
+                if wav.is_file() and str(wav.resolve()).startswith(str(GEN_DIR.resolve())):
+                    self._send_bytes(200, wav.read_bytes(), "audio/wav")
+                else:
+                    self._send(404, {"error": "wav not found"})
+                return
             if self.path == "/health":
                 self._send(200, {
                     "status": "ok",
@@ -1829,10 +1943,14 @@ def make_handler(engine: TitanEngine):
                 })
             elif self.path == "/config":
                 self._send(200, engine.get_config())
+            elif self.path == "/manifold/map":
+                self._send(200, engine.manifold.pca_map())
             elif self.path == "/observer/status":
                 self._send(200, engine.observer.get_status())
             elif self.path == "/observer/insights":
                 self._send(200, list(engine.observer.insights))
+            elif self.path == "/observer/timeline":
+                self._send(200, engine.observer.memory.recent(limit=40))
             elif self.path == "/clusters":
                 self._send(200, {"active": engine.active_cluster, "clusters": sorted(engine.saved_clusters.keys())})
             elif self.path == "/history":
@@ -1853,6 +1971,8 @@ def make_handler(engine: TitanEngine):
                     self._send(200, engine.handle_say(payload))
                 elif self.path == "/config":
                     self._send(200, engine.update_config(payload))
+                elif self.path == "/manifold/audition":
+                    self._send(200, engine.handle_manifold_audition(payload))
                 elif self.path == "/observer/config":
                     cfg = engine.observer.update_config(payload)
                     engine._save_persisted_config()
@@ -1872,6 +1992,9 @@ def make_handler(engine: TitanEngine):
                         str(payload.get("question", "")),
                         speak=bool(payload.get("speak", False)),
                     )
+                    self._send(200, res)
+                elif self.path == "/observer/feedback":
+                    res = engine.observer.record_feedback(payload.get("id"), str(payload.get("rating", "")))
                     self._send(200, res)
                 elif self.path == "/observer/clear-badge":
                     engine.observer.clear_badge()

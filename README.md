@@ -83,13 +83,15 @@ Lives in your top-right menu bar with a bespoke Retina orbital-convergence roset
   - **Pause if Headphones Unplug:** smoothly fades out and pauses if external/Bluetooth headphones disconnect so it never surprises a quiet room.
   - **Auto-Mute in Focus / Do Not Disturb:** respects macOS Focus state.
 - **Live Controls (`POST /config`):** Volume slider (`5%–100%`), Voice Cohesion slider (`0%–85%`), **Voice Mode** (`Liquid Mosaic` / `Warm Choir` / `Solo Voice`), **Voice Clusters** (bookmark & lock onto favorite voice neighborhoods), **Edit Callsign…**, **Edit Sampling (`min_p` / `temp`)…**, and **Options** (`Instant Onset Chime`, `Queue Overlapping Turns`, `Pipeline Sentences`, `Speak on Turns ≥`).
-- **Speak Custom Text… (`⌘S`) & Speak Clipboard (`⌘V`):** type or paste any text into a multi-line dialog (with optional Mode override and *Save to Custom* checkbox), or speak your clipboard in 1 click.
+- **Speak Custom Text… (`⌘S`), Speak Clipboard (`⌃⌥V` / `⌘V`), & Global Hotkeys:** system-wide macOS shortcuts (`⌃⌥M` Mute/Unmute, `⌃⌥V` Speak Clipboard, `⌃⌥A` Ask 24h Rolling Memory) with zero Accessibility permissions required.
+- **Local Web Control Room (`http://127.0.0.1:7274/`):** served directly from the daemon—live controls, interactive **2D PCA Speaker Manifold Explorer** (click any coordinate to audition or bookmark a synthetic voice cluster), playable history, Per-Project Profiles (`chime_only`, custom `cohesion`/`callsign` per repo), Frontier spend meter, and insight feedback buttons.
 - **Experimental (Beta) Ambient Observer (OFF by default):**
   - Master kill switch (`Enable Ambient Observer (Beta)`) — completely dormant when off (zero polling, zero screen captures, zero API calls).
-  - **Tier A — Watch Claude Sessions & Git (zero macOS permissions):** detects cross-session file collisions, consecutive error retry loops, and stalled unanswered tool approvals across all active Claude Code sessions.
-  - **Tier B — Watch Screen via ANE OCR (opt-in):** privacy-denylisted (never captures 1Password, Keychain, Messages, Signal, Zoom, FaceTime, System Settings) and Jaccard diff-gated via Apple Vision on the Neural Engine.
-  - **Rolling 24h Local Memory (`Ask 24h Rolling Memory…` + 1-click `Wipe 24h Memory`):** SQLite FTS5 ring buffer with automatic 24-hour expiry.
-  - **Local-First + Optional Frontier Escalation:** run `Local Only (Qwen3.5-4B · $0)`, `Local Gate → Frontier Escalation`, or `Frontier Direct` via the official `anthropic` Python SDK (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, or `claude-fable-5-2`).
+  - **Tier A — Watch Claude Sessions & Background Job Logs (zero macOS permissions):** detects cross-session file collisions, consecutive error retry loops, stalled tool approvals, and crashes/completions in user-configured training/vLLM log files.
+  - **Tier B — In-Memory `ScreenCaptureKit` + ANE Vision OCR (opt-in):** zero disk writes, inspects both app name and active window title against a privacy denylist (skipping 1Password, Keychain, Messages, Signal, Zoom, FaceTime, Incognito/Private windows, banking tabs), Jaccard diff-gated on the Neural Engine.
+  - **Hybrid Semantic + FTS5 24h Rolling Memory (`Ask 24h Rolling Memory…` + 1-click `Wipe 24h Memory`):** SQLite FTS5 + 256-dim concept-expanded vector index with automatic 24-hour expiry.
+  - **Feedback-Tuned Silence Gate & Frontier Spend Guard:** rate insights *Useful* or *Too Noisy* to calibrate future interruptions; tracks live Claude 5 token spend in SQLite and automatically downgrades back to local `Qwen3.5-4B` if your daily dollar cap (default `$1.00/day`) is reached.
+  - **Local-First + Optional Frontier Escalation:** `Local Only (Qwen3.5-4B · $0)`, `Local Gate → Frontier Escalation`, or `Frontier Direct` via the official `anthropic` Python SDK (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, or `claude-fable-5-2`).
 - **Recent Lines Submenu:** 1-click replay or pin your favorite line into `~/.claude/sounds/custom/`.
 - **Start / Stop Daemon** to free unified memory whenever you want.
 

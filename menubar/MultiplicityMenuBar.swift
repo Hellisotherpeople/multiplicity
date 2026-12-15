@@ -1,9 +1,11 @@
 import AppKit
 import AudioToolbox
 import AVFoundation
+import Carbon
 import CoreAudio
 import Foundation
 import Network
+import ScreenCaptureKit
 import Vision
 
 // =============================================================================
@@ -23,7 +25,11 @@ final class NativeAudioPlayer {
 
     init() {
         engine.attach(playerNode)
-        engine.connect(playerNode, to: engine.mainMixerNode, format: nil)
+        if #available(macOS 27.0, *) {
+            _ = try? engine.connectNode(playerNode, to: engine.mainMixerNode, format: nil)
+        } else {
+            engine.connect(playerNode, to: engine.mainMixerNode, format: nil)
+        }
         engine.mainMixerNode.outputVolume = currentVolume
     }
 
@@ -47,12 +53,10 @@ final class NativeAudioPlayer {
     }
 
     private func applyOutputDeviceLocked() {
-        guard let unit = engine.outputNode.audioUnit else { return }
         var devID: AudioDeviceID
         if let chosen = selectedDeviceID {
             devID = chosen
         } else {
-            // Reset to system default output device
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                 mScope: kAudioObjectPropertyScopeGlobal,
@@ -65,14 +69,24 @@ final class NativeAudioPlayer {
             }
             devID = defID
         }
-        AudioUnitSetProperty(
-            unit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &devID,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
+        let applyToUnit: (AudioUnit) -> Void = { unit in
+            var id = devID
+            AudioUnitSetProperty(
+                unit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &id,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+        }
+        if #available(macOS 27.0, *) {
+            engine.outputNode.withAudioUnit { maybeUnit in
+                if let u = maybeUnit { applyToUnit(u) }
+            }
+        } else if let u = engine.outputNode.audioUnit {
+            applyToUnit(u)
+        }
     }
 
     func playBlocking(wavPath: String, volume: Float) -> Bool {
@@ -95,7 +109,11 @@ final class NativeAudioPlayer {
         }
         applyOutputDeviceLocked()
         engine.disconnectNodeOutput(playerNode)
-        engine.connect(playerNode, to: engine.mainMixerNode, format: file.processingFormat)
+        if #available(macOS 27.0, *) {
+            _ = try? engine.connectNode(playerNode, to: engine.mainMixerNode, format: file.processingFormat)
+        } else {
+            engine.connect(playerNode, to: engine.mainMixerNode, format: file.processingFormat)
+        }
         engine.mainMixerNode.outputVolume = currentVolume
 
         do {
@@ -123,7 +141,11 @@ final class NativeAudioPlayer {
                 DispatchQueue.main.async { self.onStateChange?(false) }
             }
         }
-        playerNode.play()
+        if #available(macOS 27.0, *) {
+            _ = try? playerNode.playAudio()
+        } else {
+            playerNode.play()
+        }
         lock.unlock()
 
         DispatchQueue.main.async { cb?(true) }
@@ -268,7 +290,10 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var clustersMenu: NSMenu!
     private var recentMenu: NSMenu!
     private var badgeBannerItem: NSMenuItem!
+    private var badgeUsefulItem: NSMenuItem!
+    private var badgeNoisyItem: NSMenuItem!
     private var obsEnableItem: NSMenuItem!
+    private var obsSpendItem: NSMenuItem!
     private var obsSessionsItem: NSMenuItem!
     private var obsScreenOCRItem: NSMenuItem!
     private var obsSpeakItem: NSMenuItem!
@@ -278,6 +303,9 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var obsMemoryInfoItem: NSMenuItem!
     private var obsAskItem: NSMenuItem!
     private var obsWipeItem: NSMenuItem!
+    private var hotKeyRefs: [EventHotKeyRef?] = []
+    private var obsSpendToday: Double = 0.0
+    private var obsDailyBudget: Double = 1.0
 
     private var daemonStatusItem: NSMenuItem!
     private var toggleDaemonItem: NSMenuItem!
@@ -640,10 +668,63 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         NSApp.mainMenu = mainMenu
     }
 
+    /// Register global macOS hotkeys via Carbon (no Accessibility permission needed):
+    ///   Ctrl+Opt+M -> Mute/Unmute, Ctrl+Opt+V -> Speak Clipboard, Ctrl+Opt+A -> Ask Rolling Memory
+    private func registerGlobalHotKeys() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { (_ nextHandler, event, userData) -> OSStatus in
+                guard let userData = userData, let event = event else { return noErr }
+                var hkID = EventHotKeyID()
+                GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hkID
+                )
+                let app = Unmanaged<MultiplicityMenuBarApp>.fromOpaque(userData).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    switch hkID.id {
+                    case 1: app.toggleSound()
+                    case 2: app.speakClipboard()
+                    case 3: app.askRollingMemory()
+                    default: break
+                    }
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            selfPtr,
+            nil
+        )
+
+        let mods = UInt32(controlKey | optionKey)
+        let sig: OSType = 0x4D554C54 // 'MULT'
+        let specs: [(UInt32, UInt32)] = [
+            (1, UInt32(kVK_ANSI_M)), // Ctrl+Opt+M: Mute/Unmute
+            (2, UInt32(kVK_ANSI_V)), // Ctrl+Opt+V: Speak Clipboard
+            (3, UInt32(kVK_ANSI_A)), // Ctrl+Opt+A: Ask Rolling Memory
+        ]
+        for (id, vk) in specs {
+            var ref: EventHotKeyRef?
+            let hkID = EventHotKeyID(signature: sig, id: id)
+            if RegisterEventHotKey(vk, mods, hkID, GetApplicationEventTarget(), 0, &ref) == noErr {
+                hotKeyRefs.append(ref)
+            }
+        }
+    }
+
     // MARK: - App Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenuShortcuts()
+        registerGlobalHotKeys()
         loadPrefs()
         lastDefaultWasExternal = defaultOutputIsExternal()
         audioPlayer.setVolume(Float(readVolume()))
@@ -668,7 +749,17 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         badgeBannerItem.isHidden = true
         menu.addItem(badgeBannerItem)
 
-        toggleSoundItem = NSMenuItem(title: "Mute Sound", action: #selector(toggleSound), keyEquivalent: "m")
+        badgeUsefulItem = NSMenuItem(title: "   ↳ Rate Insight: Useful", action: #selector(rateBadgeUseful), keyEquivalent: "")
+        badgeUsefulItem.target = self
+        badgeUsefulItem.isHidden = true
+        menu.addItem(badgeUsefulItem)
+
+        badgeNoisyItem = NSMenuItem(title: "   ↳ Rate Insight: Too Noisy", action: #selector(rateBadgeNoisy), keyEquivalent: "")
+        badgeNoisyItem.target = self
+        badgeNoisyItem.isHidden = true
+        menu.addItem(badgeNoisyItem)
+
+        toggleSoundItem = NSMenuItem(title: "Mute Sound (⌃⌥M)", action: #selector(toggleSound), keyEquivalent: "m")
         toggleSoundItem.target = self
         menu.addItem(toggleSoundItem)
 
@@ -766,8 +857,11 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         obsEnableItem = NSMenuItem(title: "Enable Ambient Observer (Beta)", action: #selector(toggleObsEnabled), keyEquivalent: "")
         obsEnableItem.target = self; betaSub.addItem(obsEnableItem)
 
-        obsMemoryInfoItem = NSMenuItem(title: "Status: Off (0 memory events)", action: nil, keyEquivalent: "")
+        obsMemoryInfoItem = NSMenuItem(title: "Status: Off (0 background activity)", action: nil, keyEquivalent: "")
         obsMemoryInfoItem.isEnabled = false; betaSub.addItem(obsMemoryInfoItem)
+
+        obsSpendItem = NSMenuItem(title: "Frontier spend today: $0.00 / $1.00", action: nil, keyEquivalent: "")
+        obsSpendItem.isEnabled = false; betaSub.addItem(obsSpendItem)
 
         betaSub.addItem(NSMenuItem.separator())
 
@@ -843,13 +937,17 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         speakTextItem.target = self
         menu.addItem(speakTextItem)
 
-        speakClipboardItem = NSMenuItem(title: "Speak Clipboard", action: #selector(speakClipboard), keyEquivalent: "v")
+        speakClipboardItem = NSMenuItem(title: "Speak Clipboard (⌃⌥V)", action: #selector(speakClipboard), keyEquivalent: "v")
         speakClipboardItem.target = self
         menu.addItem(speakClipboardItem)
 
         testItem = NSMenuItem(title: "Test Voice", action: #selector(testVoice), keyEquivalent: "t")
         testItem.target = self
         menu.addItem(testItem)
+
+        let dashItem = NSMenuItem(title: "Open Control Room…", action: #selector(openControlRoom), keyEquivalent: "d")
+        dashItem.target = self
+        menu.addItem(dashItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -1054,13 +1152,18 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         obsMemoryInfoItem.title = obsEnabled
             ? "Status: Active (\(obsMemoryEvents) events · \(obsBackend))"
             : "Status: Off (0 background activity)"
+        obsSpendItem.title = String(format: "Frontier spend today: $%.4f / $%.2f", obsSpendToday, obsDailyBudget)
 
         if let b = obsUnreadBadge, let msg = b["message"] as? String, !msg.isEmpty {
             let shortM = msg.count > 42 ? String(msg.prefix(41)) + "…" : msg
             badgeBannerItem.title = "★ Insight: \(shortM)"
             badgeBannerItem.isHidden = false
+            badgeUsefulItem.isHidden = false
+            badgeNoisyItem.isHidden = false
         } else {
             badgeBannerItem.isHidden = true
+            badgeUsefulItem.isHidden = true
+            badgeNoisyItem.isHidden = true
         }
         updateOCRTimer()
 
@@ -1188,6 +1291,8 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 if let obs = obs {
                     self.obsMemoryEvents = (obs["memory_events"] as? Int) ?? 0
                     self.obsUnreadBadge = obs["unread_badge"] as? [String: Any]
+                    self.obsSpendToday = (obs["spend_today_usd"] as? Double) ?? 0.0
+                    self.obsDailyBudget = (obs["daily_budget_usd"] as? Double) ?? 1.0
                     if let ocfg = obs["config"] as? [String: Any] {
                         if let v = ocfg["enabled"] as? Bool { self.obsEnabled = v }
                         if let v = ocfg["watch_sessions"] as? Bool { self.obsWatchSessions = v }
@@ -1463,10 +1568,11 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     // MARK: - Experimental (Beta) Ambient Observer, Privacy-Safe ANE OCR & Rolling Memory
 
-    private let ocrDeniedApps: [String] = [
+    private let ocrDeniedTerms: [String] = [
         "1password", "keychain", "passwords", "bitwarden", "keepass", "lastpass",
         "signal", "messages", "whatsapp", "telegram", "zoom", "facetime",
         "system settings", "system preferences",
+        "incognito", "inprivate", "private browsing", "banking", "chase", "schwab", "fidelity", "venmo",
     ]
 
     private func updateOCRTimer() {
@@ -1489,33 +1595,37 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
         let appName = frontApp.localizedName ?? ""
         let lowerApp = appName.lowercased()
         let bundle = (frontApp.bundleIdentifier ?? "").lowercased()
-        for denied in ocrDeniedApps {
-            if lowerApp.contains(denied) || bundle.contains(denied) {
-                return
-            }
+        let frontPID = frontApp.processIdentifier
+        for denied in ocrDeniedTerms {
+            if lowerApp.contains(denied) || bundle.contains(denied) { return }
         }
 
         ocrInFlight = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        // Native in-memory ScreenCaptureKit capture + window-title privacy denylist (zero disk writes!)
+        Task { [weak self] in
             defer { DispatchQueue.main.async { self?.ocrInFlight = false } }
             guard let self = self else { return }
-
-            let tmpPath = NSTemporaryDirectory() + "multiplicity_ocr_\(UUID().uuidString).jpg"
-            defer { try? FileManager.default.removeItem(atPath: tmpPath) }
-
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-m", "-t", "jpg", tmpPath]
-            p.standardOutput = Pipe(); p.standardError = Pipe()
-            do {
-                try p.run()
-                p.waitUntilExit()
-            } catch {
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else {
                 return
             }
-            guard p.terminationStatus == 0,
-                  let img = NSImage(contentsOfFile: tmpPath),
-                  let cgImg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+
+            // Inspect active frontmost window title for private/incognito/banking tabs before touching pixels
+            let frontWindows = content.windows.filter { $0.owningApplication?.processID == frontPID && $0.isOnScreen }
+            for w in frontWindows {
+                let title = (w.title ?? "").lowercased()
+                for denied in self.ocrDeniedTerms {
+                    if title.contains(denied) { return }
+                }
+            }
+
+            guard let display = content.displays.first else { return }
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let cfg = SCStreamConfiguration()
+            cfg.width = min(display.width, 1600)
+            cfg.height = min(display.height, 1000)
+            cfg.showsCursor = false
+
+            guard let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else {
                 return
             }
 
@@ -1530,7 +1640,6 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
             let joined = lines.joined(separator: " ")
             if joined.count < 25 { return }
 
-            // Diff-gate via token Jaccard distance so static screens never send redundant events
             let tokens = Set(joined.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
             guard !tokens.isEmpty else { return }
             let inter = tokens.intersection(self.lastOCRTokens).count
@@ -1548,6 +1657,26 @@ final class MultiplicityMenuBarApp: NSObject, NSApplicationDelegate, NSMenuDeleg
                 "priority": "low",
             ])
         }
+    }
+
+    @objc private func openControlRoom() {
+        if let url = URL(string: "\(baseURL)/") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func rateBadgeUseful() {
+        let id = (obsUnreadBadge?["id"] as? String) ?? ""
+        obsUnreadBadge = nil
+        postJSON("/observer/feedback", body: ["id": id, "rating": "useful"])
+        refreshIconAndLabels()
+    }
+
+    @objc private func rateBadgeNoisy() {
+        let id = (obsUnreadBadge?["id"] as? String) ?? ""
+        obsUnreadBadge = nil
+        postJSON("/observer/feedback", body: ["id": id, "rating": "noisy"])
+        refreshIconAndLabels()
     }
 
     private func pollObserverInsights() {

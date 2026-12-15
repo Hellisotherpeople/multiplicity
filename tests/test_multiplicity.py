@@ -354,6 +354,75 @@ def test_observer_dormant_by_default_and_silence_gate(tmp_path: Path):
         ob.update_config({"enabled": False})
 
 
+def test_hybrid_semantic_memory_matches_oom_to_gpu_memory_crash(tmp_path: Path):
+    mem = obs_mod.MemoryStore(tmp_path / "sem.db")
+    mem.add("claude_turn", "Updated CSS color tokens", "border radius and padding", project="web")
+    mem.add("job_log", "Worker died with CUDA OOM", "torch.cuda.OutOfMemoryError allocating 4 GiB", project="train")
+
+    # Query shares zero exact keywords with "CUDA OOM" except via semantic concepts (gpu/memory/crash <-> cuda/oom/outofmemoryerror)
+    hits = mem.search("that GPU memory crash earlier", limit=2)
+    assert len(hits) >= 1
+    assert "CUDA OOM" in hits[0]["summary"]
+
+
+def test_observer_feedback_calibration_and_spend_cap(tmp_path: Path):
+    ob = obs_mod.AmbientObserver(
+        local_llm_fn=lambda _s, _u, _m: '{"intervene": true, "urgency": "badge", "message": "Test alert."}',
+        speak_fn=lambda _t, _o: None,
+        get_callsign_fn=lambda: "Origin",
+        initial_config={"enabled": True, "watch_sessions": False, "backend": "frontier", "daily_budget_usd": 0.50},
+        memory_path=tmp_path / "cap.db",
+    )
+    try:
+        # Record feedback and verify calibration prompt includes it
+        ob.process_event(source="claude_session", summary="Alert", priority="high")
+        ob.record_feedback(None, "noisy")
+        cal = ob._build_calibration_block()
+        assert "TOO NOISY" in cal
+
+        # Exceed daily cap -> _run_llm must downgrade to local without touching Anthropic API
+        ob.memory.record_spend("claude-opus-5-5", input_tokens=200_000, output_tokens=50_000)  # > $1.50
+        _out, used = ob._run_llm("sys", "user", mode="frontier")
+        assert used == "local (budget cap)"
+        assert ob.get_status()["budget_exceeded"] is True
+    finally:
+        ob.update_config({"enabled": False})
+
+
+def test_log_watcher_detects_oom_and_completion(tmp_path: Path):
+    logf = tmp_path / "train.log"
+    logf.write_text("Old historical CUDA out of memory line before startup\n")
+
+    lw = obs_mod.LogWatcher()
+    # First scan anchors at EOF -> does not replay historical errors
+    assert lw.scan([str(logf)]) == []
+
+    with open(logf, "a") as f:
+        f.write("Step 42: RuntimeError: CUDA out of memory\n")
+    hits1 = lw.scan([str(logf)])
+    assert len(hits1) == 1 and hits1[0]["kind"] == "log_crash"
+
+    with open(logf, "a") as f:
+        f.write("Epoch 10/10 — Training complete in 42m\n")
+    hits2 = lw.scan([str(logf)])
+    assert len(hits2) == 1 and hits2[0]["kind"] == "log_done"
+
+
+def test_manifold_pca_map_and_reconstruction(tmp_path: Path):
+    m = td.SpeakerManifold(_make_fake_bank(tmp_path))
+    mp = m.pca_map()
+    assert mp["count"] == 24
+    assert len(mp["points"]) == 24
+    for pt in mp["points"]:
+        assert -1.001 <= pt["x"] <= 1.001
+        assert -1.001 <= pt["y"] <= 1.001
+        assert pt["gender"] in ("F", "M")
+
+    vec = m.vector_from_pca(0.35, -0.40)
+    assert np.isfinite(vec).all()
+    assert float(np.linalg.norm(vec)) == pytest.approx(17.5, rel=1e-3)
+
+
 def test_reverb_ir_cache_and_all_render_modes():
     sr = 24000
     ir1 = td._get_reverb_irs(sr, 1.30)
