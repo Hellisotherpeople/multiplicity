@@ -449,10 +449,16 @@ def test_constrained_handoff_always_closes_with_origin():
     )
     assert out3 == "Tests passed across the stack. Returning control to Origin."
     assert any(out3.endswith(c) for c in allowed)
-    assert len(allowed) >= 40
-    assert len(td.EXEMPLAR_POOL) >= 24
-    assert len(td.RHETORICAL_LENSES) >= 12
-    assert sum(len(v) for v in td.NOTIFICATION_TEMPLATES.values()) >= 25
+    assert len(allowed) >= 64
+    assert len(td.EXEMPLAR_POOL) >= 48
+    assert len(td.RHETORICAL_LENSES) >= 24
+    assert sum(len(v) for v in td.NOTIFICATION_TEMPLATES.values()) >= 45
+
+    # 3-sentence turns now ALSO pipeline cleanly into [first_sentence, rest]
+    p3 = td.split_pipeline_sentences("All checks passed across four modules. Ship the working cut now. Systems are yours, Origin.")
+    assert len(p3) == 2
+    assert p3[0] == "All checks passed across four modules."
+    assert p3[1] == "Ship the working cut now. Systems are yours, Origin."
 
     # 4. Complete three-beat triad MUST NEVER be truncated to a lone stub word
     out4 = td.parse_constrained_handoff(

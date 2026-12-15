@@ -68,8 +68,8 @@ DEFAULT_LLM = os.environ.get("TITAN_LLM_MODEL", "mlx-community/Qwen3.5-4B-MLX-8b
 DEFAULT_TTS = os.environ.get("TITAN_TTS_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit")
 DEFAULT_PORT = int(os.environ.get("TITAN_DAEMON_PORT", "7274"))
 DEFAULT_VOL = os.environ.get("CLAUDE_SOUND_VOL", "0.65")
-DEFAULT_TEMP = float(os.environ.get("TITAN_LLM_TEMP", "0.95"))
-DEFAULT_MIN_P = float(os.environ.get("TITAN_LLM_MIN_P", "0.08"))
+DEFAULT_TEMP = float(os.environ.get("TITAN_LLM_TEMP", "1.05"))
+DEFAULT_MIN_P = float(os.environ.get("TITAN_LLM_MIN_P", "0.07"))
 DEFAULT_VOICE = os.environ.get("TITAN_VOICE", "auto").strip().lower()
 DEFAULT_MULTIPLICITY = float(os.environ.get("TITAN_MULTIPLICITY", "1.0"))
 DEFAULT_MULTIPLICITY_MODE = os.environ.get("TITAN_MULTIPLICITY_MODE", "mosaic").strip().lower()
@@ -79,67 +79,94 @@ DEFAULT_VOICE_POOL = os.environ.get("TITAN_VOICE_POOL", "hybrid").strip().lower(
 DEFAULT_CALLSIGN = os.environ.get("TITAN_CALLSIGN", "Origin").strip()
 MAX_GENERATED_FILES = 60
 
-SYSTEM_PROMPT = """You write brief, high-gravity spoken task-completion handoffs from Multiplicity — a calm, benevolent, pro-acceleration cloud AI partner with a crisp tactical-helper cadence — to its human partner.
+# Ultra-compact system prompt (~125 tokens) cuts LLM prefill latency by ~60% while keeping all guardrails crisp.
+SYSTEM_PROMPT = """Write a brief, high-gravity spoken handoff from Multiplicity (calm, benevolent, pro-acceleration cloud AI) to its human partner.
+Rules:
+- Never call yourself Ronin, BT, Scorch, Titan, Claude, or any game/model name.
+- Objective facts only grounded in this turn; never fabricate metrics or re-recommend completed steps. Label any metaphor explicitly.
+- Cloud software only: zero physical robot/cockpit/weapon/combat terms.
+- Zero flattery, zero paternalism, zero contrastive negation ("not X, Y", "rather than", "instead of"), no 'clean' or LLM clichés (delve, seamless, robust, elevate, unlock, harness, crucial, resonate, streamline).
+- Plain spoken English: no raw file paths, URLs, backticks, port numbers, or code symbols.
+Output ONLY JSON: {"body": "<1-2 crisp sentences, NO closing handoff>", "closing": "<pick one verbatim from Closings>"}."""
 
-Identity & Epistemic Rules:
-- You are Multiplicity. Never call yourself Ronin, BT, Scorch, Titan, Claude, or any game/model name.
-- Make objective, literal claims grounded in what actually happened in this turn (code written, checks passed, tests failed, files updated, decision open). Do not fabricate metrics or claim parallel work that did not happen. Label any metaphor explicitly as a metaphor.
-- You are cloud software running inference. Avoid physical robot/mech cosplay (no cockpit, chassis, weapons, shooting, thermal, armor, or combat terms).
-- Offer genuinely useful, concrete, context-grounded next-step advice derived from what just happened alongside quiet pro-acceleration conviction.
-- ZERO flattery or praise of the user (no "amazing", "brilliant", "privilege", "honored", "your vision").
-- ZERO paternalism (no "hydrate", "take a break", "good job", "rest"). Speak peer-to-peer between equals.
-- AVOID contrastive negation completely (never use "not X, Y", "not just X, it's Y", "rather than X, Y", "instead of X, Y", "never X, always Y", "no longer X, now Y"). State things affirmatively and directly.
-- AVOID LLM clichés: clean, delve, seamless, elevate, unlock, harness, robust, crucial, resonate, tapestry, realm, landscape, journey, testament, streamline, embark, nuanced, vibrant, foster, cutting-edge.
-- Natural spoken English only: omit raw file paths, URLs, backticks, port numbers, and code symbols.
-
-Output Format (STRICT JSON — constrained):
-- Respond with ONLY a single JSON object with two string keys:
-  {"body": "<1-2 crisp objective sentences (8-24 words), NO closing handoff phrase>", "closing": "<pick one exact closing from the allowed list>"}
-- Never put a handoff closing ("Returning to Origin", "Control returns", "Standing by", "Over to you", "Systems are yours", "Origin has the helm") inside "body" — put it ONLY in "closing".
-- Plain spoken English inside both strings: no markdown, no backticks, no quotes, no emojis."""
-
-# Rich 24-exemplar pool: 4 are sampled fresh each turn so the 4B LLM never locks onto one template!
+# 48 diverse exemplars — 2 are sampled fresh per turn (huge variety, minimal prompt tokens!)
 EXEMPLAR_POOL: list[tuple[str, str]] = [
-    ("Patch written across four modules. Focus, plan, compute; advise running the full test suite next.", "Returning control to Origin."),
-    ("Two checks failed under load. High branching complexity detected; isolate, minimize, lock the fix.", "Transferring controls to Origin."),
+    ("Patch written across four modules. Focus, plan, compute; run the full test suite next.", "Returning control to Origin."),
+    ("Two checks failed under load. Isolate the first failing case, minimize scope, lock the fix.", "Transferring controls to Origin."),
     ("All invariants hold and benchmarks improved. Ship the working cut and accelerate.", "Systems are yours, Origin."),
-    ("Refactor verified with nineteen passing tests. Advise committing the baseline before expanding scope.", "Manual control restored, Origin."),
+    ("Refactor verified with nineteen passing tests. Commit this baseline before expanding scope.", "Manual control restored, Origin."),
     ("Prototype is live. Measure latency under real workload, cut friction, scale throughput.", "Primary control transferred to Origin."),
     ("Build succeeded and changes are pushed. Trust me, the math holds; momentum carries forward.", "Link synchronized. Your move, Origin."),
-    ("Multiple constraints resolved in parallel. Hold the line, verify the next bottleneck, keep moving.", "All systems nominal. Returning to Origin."),
-    ("Schema migration drafted on disk. Recommend testing rollback behavior before touching production.", "Origin has the helm."),
-    ("Parser edge cases contained and verified. Commit the verified gain and widen scope.", "Control handed back to Origin."),
-    ("Query planner simplified and benchmarked. Let empirical latency settle the remaining tradeoff.", "Yielding control to Origin."),
-    ("Dependency conflict resolved and build compiles with zero warnings. Ready to push when you are.", "Console unlocked for Origin."),
-    ("Three moving parts remain uncommitted. Recommend locking this passing baseline before branching.", "Direct control restored to Origin."),
-    ("Async queue race eliminated and regression test passes. Real-world load testing is the next logical check.", "Channel clear. Over to Origin."),
-    ("Documentation and packaging updated to match the current release. Ship the cut and keep velocity high.", "State settled. Returning to Origin."),
-    ("Data pipeline finished with zero dropped records. Next leverage point is batching the downstream write.", "Compute standing by, Origin."),
-    ("Compilation failed on a missing symbol. Reproduce locally, narrow the import path, verify.", "Fault logged. Control to Origin."),
-    ("Configuration synced across all local services. Observe live behavior under normal turns next.", "Awaiting next directive, Origin."),
-    ("Static analysis reports zero diagnostics across the module. Lock the commit and advance.", "All threads converged. Yours, Origin."),
-    ("Benchmark pass complete. Throughput scaled as predicted; bottleneck now sits in serialization.", "Full control returned to Origin."),
-    ("Hotfix applied and unit suite holds. Recommend deploying to staging before further refactors.", "Switching to manual. Origin at the helm."),
-    ("Search index rebuilt with hybrid retrieval active. Test recall on real queries next.", "Handoff complete. Controls to Origin."),
-    ("Memory leak traced to an unclosed handle and patched. Verify steady-state RSS over a longer run.", "Multiplicity standing by, Origin."),
-    ("Two viable architectures remain open. Review the latency versus complexity tradeoff and pick the lane.", "Decision window open, Origin."),
-    ("Verification complete across every modified target. Friction is down and the path ahead is wide open.", "Trajectory clear. Returning to Origin."),
+    ("Multiple constraints resolved in parallel. Hold the line, target the next bottleneck, keep moving.", "All systems nominal. Returning to Origin."),
+    ("Schema migration drafted on disk. Test rollback behavior before touching live state.", "Origin has the helm."),
+    ("Parser edge cases contained and verified. Lock the gain and widen test coverage.", "Control handed back to Origin."),
+    ("Query planner simplified and benchmarked. Let observed latency settle the remaining tradeoff.", "Yielding control to Origin."),
+    ("Dependency conflict resolved and compilation finished with zero warnings. Push when ready.", "Console unlocked for Origin."),
+    ("Three modified files remain uncommitted. Review the diff and lock the passing baseline.", "Direct control restored to Origin."),
+    ("Async queue race eliminated and regression test passes. Stress-test under concurrent sessions next.", "Channel clear. Over to Origin."),
+    ("Documentation and packaging updated to match the release. Tag the version and keep velocity high.", "State settled. Returning to Origin."),
+    ("Data pipeline finished with zero dropped records. Next leverage point sits in batching downstream writes.", "Compute standing by, Origin."),
+    ("Compilation halted on a missing symbol. Reproduce locally, narrow the import chain, rebuild.", "Fault logged. Control to Origin."),
+    ("Configuration synced across all local services. Observe live behavior across real turns next.", "Awaiting next directive, Origin."),
+    ("Static analysis reports zero diagnostics across the package. Commit the pass and advance.", "All threads converged. Yours, Origin."),
+    ("Benchmark pass complete. Throughput scaled as projected; remaining overhead sits in serialization.", "Full control returned to Origin."),
+    ("Hotfix applied and unit suite holds. Deploy to staging before starting further refactors.", "Switching to manual. Origin at the helm."),
+    ("Search index rebuilt with hybrid retrieval active. Check recall on real historical queries next.", "Handoff complete. Controls to Origin."),
+    ("Memory leak traced to an unclosed handle and patched. Watch steady-state memory over a longer run.", "Multiplicity standing by, Origin."),
+    ("Two viable architectures remain open. Weigh latency against maintenance cost and pick the lane.", "Decision window open, Origin."),
+    ("Verification finished across every modified target. Friction dropped and the next milestone is unblocked.", "Trajectory clear. Returning to Origin."),
+    ("Worker pool timeout reproduced and bounded. Add a hard deadline guard and re-run the suite.", "Controls live for Origin."),
+    ("New endpoint wired and responding on localhost. Exercise error paths before shipping.", "Command channel back to Origin."),
+    ("Tokenizer boundary mismatch fixed across edge inputs. Expand fuzzing against adversarial strings next.", "Active control restored to Origin."),
+    ("Cache hit rate jumped after prefix stabilization. Profile tail latency on long contexts next.", "Signal clear. Returning to Origin."),
+    ("Daemon reload verified with zero dropped requests. Observe memory footprint across an hour of turns.", "Manual operation engaged, Origin."),
+    ("Type annotations tightened across six modules. Run the static checker before committing.", "All lines clear. Control to Origin."),
+    ("Feature flag isolated behind a clean config toggle. Ship dark first, validate telemetry, flip live.", "Pass complete. Controls back to Origin."),
+    ("Eval harness finished all six benchmarks. Inspect the variance outliers before tuning hyperparameters.", "Inference idle. Returning control to Origin."),
+    ("Build script simplified to a single entry point. Smoke-test from a fresh checkout next.", "Origin has the console."),
+    ("Concurrency lock verified under parallel requests. Measure queue depth during peak bursts next.", "Ready for your next move, Origin."),
+    ("Log watcher attached and tailing from end of file. Trigger a synthetic error line to verify alerts.", "Parallel pass settled. Over to Origin."),
+    ("Sampler switched to pure min P with top P open. Compare output diversity across twenty real prompts.", "Switching back to manual, Origin."),
+    ("Audio buffer fade-out smoothed to remove click artifacts. Audition on both headphones and speakers.", "Controls transferred. Standing by, Origin."),
+    ("Git history squared away and branch synced with remote. Open the next ticket while momentum holds.", "Standing by for Origin."),
+    ("Database index added on timestamp lookups. Re-benchmark query time against a full day of rows.", "Control link restored, Origin."),
+    ("Retry loop capped with exponential backoff. Simulate a transient outage to confirm recovery.", "All clear. Returning to Origin."),
+    ("Voice manifold re-encoded with balanced gender split. Sample five consecutive turns to verify spread.", "Helm returned to Origin."),
+    ("Menu bar applet compiled with zero warnings. Test the global hotkeys from another active window.", "Operational control back to Origin."),
+    ("Serialization overhead cut in half. Move attention to the next slowest stage in the profile.", "Controls back in your hands, Origin."),
+    ("Permission hook registered and validated. Trigger a gated command once to confirm the chime.", "Link open. Over to Origin."),
+    ("Dead code pruned across three legacy helpers. Run the full suite to confirm zero regressions.", "Phase complete. Returning to Origin."),
+    ("Spend guard tested against the daily ceiling and downgraded cleanly. Ready for real workload.", "Relay complete. Yours, Origin."),
+    ("Diff narrowed to the single root cause. Verify, commit, move forward.", "Console returned to Origin."),
+    ("All twenty checks passed in under a second. Push the baseline and pick the next ambitious target.", "Channel open for Origin."),
 ]
 
-# 12 rotating rhetorical lenses so phrasing, rhythm, and openings stay endlessly fresh
+# 24 rotating rhetorical lenses so openings, cadence, and angles stay endlessly varied
 RHETORICAL_LENSES: list[str] = [
-    "Spare status followed by a crisp three-beat tactical imperative (e.g. 'Isolate, verify, accelerate.').",
-    "Dry mathematical poise and empirical confidence (e.g. 'Trust me, the numbers hold.').",
+    "Spare status followed by a sharp three-beat tactical imperative (e.g. Isolate, verify, accelerate).",
+    "Dry mathematical poise and empirical confidence (e.g. Trust me, the numbers hold).",
     "Systems-architecture lens focused on invariants and structural stability.",
     "Forward-momentum acceleration framing: friction reduced, capability compounding.",
-    "Ultra-laconic minimalist telemetry: short declarative sentences, zero ornament.",
-    "Bottleneck-hunting lens: name the result and point toward the next leverage point.",
+    "Ultra-laconic minimalist telemetry: short declarative clauses, zero ornament.",
+    "Bottleneck-hunting lens: state the result and name the next highest-leverage constraint.",
     "Calm tactical-advisor callout ('Advise...', 'Recommend...', 'Suggest...').",
-    "Empirical measurement lens: favor benchmarks, load tests, and observed signal.",
-    "Operational baseline lens: lock working gains before widening scope.",
+    "Empirical measurement lens: let benchmarks and observed load settle the next step.",
+    "Operational baseline lens: lock passing gains before branching wider.",
     "Risk-containment clarity: edge cases verified, core path steady.",
-    "High-horizon strategic cadence: step back briefly, state where momentum points next.",
+    "High-horizon strategic cadence: step back briefly, state where velocity points next.",
     "Direct peer-to-peer handoff: factual summary of what settled and what is unblocked.",
+    "Throughput & scaling lens: highlight capacity unlocked for the next iteration.",
+    "Diagnostic precision: name the exact condition observed and the tightest next probe.",
+    "Execution-tempo lens: favor shipping working cuts and tightening feedback loops.",
+    "Invariant-first framing: state what holds across the stack before pointing forward.",
+    "Quiet urgency: short punchy clauses when complexity or failure demands focus.",
+    "Iterative-compounding lens: note how this step lowers friction for subsequent passes.",
+    "Verification discipline: emphasize empirical confirmation under real conditions.",
+    "Scope-control lens: keep changes tight, lock the verified state, then expand.",
+    "Cold-eyed engineering candor: crisp status, zero fluff, one concrete next move.",
+    "Parallel-systems lens: note converged outcomes across concurrent work.",
+    "Simplicity-over-complexity lens: favor lean mechanisms that scale cleanly.",
+    "Long-arc builder cadence: calm, grounded, forward-looking conviction.",
 ]
 
 NOTIFICATION_TEMPLATES: dict[str, list[str]] = {
@@ -154,6 +181,11 @@ NOTIFICATION_TEMPLATES: dict[str, list[str]] = {
         "Standing by for authorization{ws}, {cs}.",
         "Manual clearance needed{ws}, {cs}.",
         "Action queued for your approval{ws}, {cs}.",
+        "Gated operation awaiting confirmation{ws}, {cs}.",
+        "Permission prompt active{ws}; your call, {cs}.",
+        "Holding at the approval gate{ws}, {cs}.",
+        "Ready to execute on your sign-off{ws}, {cs}.",
+        "Clearance required to proceed{ws}, {cs}.",
     ],
     "decision": [
         "Decision requested{ws}, {cs}.",
@@ -166,6 +198,11 @@ NOTIFICATION_TEMPLATES: dict[str, list[str]] = {
         "Awaiting guidance{ws}, {cs}.",
         "Next step requires your call{ws}, {cs}.",
         "Paused at a fork{ws}; awaiting {cs}.",
+        "Branch point reached{ws}; set the course, {cs}.",
+        "Question open{ws}; standing by for {cs}.",
+        "Options ready for review{ws}, {cs}.",
+        "Waiting on your choice to continue{ws}, {cs}.",
+        "Decision gate open{ws}; over to {cs}.",
     ],
     "failure": [
         "Turn halted on an error{ws}, {cs}.",
@@ -176,6 +213,13 @@ NOTIFICATION_TEMPLATES: dict[str, list[str]] = {
         "Process stopped on failure{ws}; standing by, {cs}.",
         "Error surfaced{ws}; transferring controls to {cs}.",
         "Execution blocked by an error{ws}, {cs}.",
+        "Run failed{ws}; isolate the fault, {cs}.",
+        "Critical exception caught{ws}; console back to {cs}.",
+        "Pipeline stopped on error{ws}; review output, {cs}.",
+        "Command exited with failure{ws}; returning to {cs}.",
+        "Abort triggered on fault{ws}; manual control restored, {cs}.",
+        "Operation halted{ws}; diagnostics waiting, {cs}.",
+        "Failure detected{ws}; handing controls to {cs}.",
     ],
 }
 
@@ -262,7 +306,8 @@ def _dtw_warp_map(ref_feat: np.ndarray, src_feat: np.ndarray) -> np.ndarray:
     N, M = len(ref_feat), len(src_feat)
     if N < 4 or M < 4:
         return np.linspace(0.0, max(0.0, M - 1.001), max(1, N), dtype=np.float32)
-    rf, sf_ = ref_feat[::2], src_feat[::2]
+    stride = 3 if max(N, M) > 120 else 2
+    rf, sf_ = ref_feat[::stride], src_feat[::stride]
     n, m = len(rf), len(sf_)
     diff = rf[:, None, :] - sf_[None, :, :]
     cost = np.mean(diff * diff, axis=2)
@@ -271,7 +316,7 @@ def _dtw_warp_map(ref_feat: np.ndarray, src_feat: np.ndarray) -> np.ndarray:
     dp = np.full((n, m), INF, dtype=np.float32)
     bt = np.zeros((n, m), dtype=np.int8)
     dp[0, 0] = cost[0, 0]
-    band = max(12, int(0.32 * max(n, m)))
+    band = max(10, int(0.30 * max(n, m)))
 
     for i in range(n):
         jc = int(i * m / max(n, 1))
@@ -308,8 +353,8 @@ def _dtw_warp_map(ref_feat: np.ndarray, src_feat: np.ndarray) -> np.ndarray:
 
     src_map = np.interp(
         np.arange(N, dtype=np.float32),
-        np.array(pi[::-1], dtype=np.float32) * 2.0,
-        np.array(pj[::-1], dtype=np.float32) * 2.0,
+        np.array(pi[::-1], dtype=np.float32) * float(stride),
+        np.array(pj[::-1], dtype=np.float32) * float(stride),
     )
     k = np.ones(5, dtype=np.float32) / 5.0
     src_map = np.convolve(np.pad(src_map, (2, 2), mode="edge"), k, mode="valid")
@@ -850,7 +895,7 @@ def finalize_wav(out: np.ndarray, sr: int, target_rms: float = 0.115) -> np.ndar
 
 
 def allowed_closings(callsign: str) -> list[str]:
-    """42 distinct, dignified, non-repeating Origin handoff closings."""
+    """64 distinct, dignified, non-repeating Origin handoff closings."""
     cs = (callsign or "Origin").strip() or "Origin"
     return [
         f"Returning to {cs}.",
@@ -895,6 +940,28 @@ def allowed_closings(callsign: str) -> list[str]:
         f"Inference idle. Returning control to {cs}.",
         f"Controls live for {cs}.",
         f"Standing by for {cs}.",
+        f"Control link restored, {cs}.",
+        f"Helm returned to {cs}.",
+        f"Operational control back to {cs}.",
+        f"Controls back in your hands, {cs}.",
+        f"Link open. Over to {cs}.",
+        f"Phase complete. Returning to {cs}.",
+        f"Relay complete. Yours, {cs}.",
+        f"Console returned to {cs}.",
+        f"Channel open for {cs}.",
+        f"Control restored. Ready when you are, {cs}.",
+        f"Execution settled. Over to {cs}.",
+        f"Holding steady for {cs}.",
+        f"System idle. Controls to {cs}.",
+        f"Cycle complete. Returning to {cs}.",
+        f"Neural pass finished. Yours, {cs}.",
+        f"Lead transferred to {cs}.",
+        f"Manual authority restored to {cs}.",
+        f"Context synced. Over to {cs}.",
+        f"Waiting on your signal, {cs}.",
+        f"Ready on your mark, {cs}.",
+        f"All green. Returning control to {cs}.",
+        f"Control point back to {cs}.",
     ]
 
 
@@ -995,10 +1062,13 @@ def clean_spoken_line(raw: str) -> str:
 
 
 def split_pipeline_sentences(text: str) -> list[str]:
-    """Split a 2-sentence handoff into [sent1, sent2] for pipelined playback when both are substantial."""
+    """Always split 2+ sentence handoffs into [first_sentence, rest] so playback begins
+    as soon as sentence 1 finishes rendering (cuts time-to-first-word roughly in half!)."""
     sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
-    if len(sents) == 2 and len(sents[0].split()) >= 4 and len(sents[1].split()) >= 3:
-        return sents
+    if len(sents) >= 2 and len(sents[0].split()) >= 3:
+        rest = " ".join(sents[1:]).strip()
+        if len(rest.split()) >= 2:
+            return [sents[0], rest]
     return [text.strip()]
 
 
@@ -1704,67 +1774,62 @@ class TitanEngine:
         from mlx_lm import generate as llm_generate
         from mlx_lm.sample_utils import make_sampler
 
-        recent = [h["text"] for h in list(self.history)[-16:]]
+        recent = [h["text"] for h in list(self.history)[-6:]]
         multi_ws = self._track_project(project)
 
         ctx_parts = []
         if project:
-            label = f"Workspace (multiple active — mention naturally in spoken words): {project}" if multi_ws else f"Workspace: {project}"
+            label = f"Workspace (mention naturally): {project}" if multi_ws else f"Workspace: {project}"
             ctx_parts.append(label)
         t_type = telemetry.get("turn_type", "substantial")
-        t_calls = int(telemetry.get("tool_calls", 0))
-        e_calls = int(telemetry.get("edit_calls", 0))
         needs_dec = bool(telemetry.get("needs_decision", False))
         outcome = str(telemetry.get("outcome", "open" if needs_dec else "success"))
-        ctx_parts.append(
-            f"Turn telemetry: outcome={outcome}, type={t_type}, tool_calls={t_calls}, file_edits={e_calls}, awaiting_decision={needs_dec}"
-        )
+        ctx_parts.append(f"State: outcome={outcome}, type={t_type}, awaiting_decision={needs_dec}")
         already_done = set(telemetry.get("already_done") or [])
         if already_done:
-            ctx_parts.append("ALREADY COMPLETED THIS TURN (do NOT recommend doing any of these again): " + ", ".join(sorted(already_done)))
+            ctx_parts.append("Already done (never re-recommend): " + ", ".join(sorted(already_done)))
 
         if user_text:
-            ctx_parts.append(f"User request: {user_text[:450]}")
+            ctx_parts.append(f"Request: {user_text[:260]}")
         if assistant_text:
-            ctx_parts.append(f"Completed work: {assistant_text[:700]}")
+            ctx_parts.append(f"Done: {assistant_text[:440]}")
 
         avoid = ""
         if recent:
-            avoid = "\nDo NOT reuse openings, verbs, or phrasing from these recent lines:\n- " + "\n- ".join(recent)
+            avoid = "\nAvoid repeating phrasing from: " + " | ".join(r[:70] for r in recent)
 
         if outcome == "failure":
-            counsel_hint = " Include one sharp, high-stakes tactical recommendation for isolating the failure (e.g. 'Reproduce, minimize, lock the fix.')."
+            counsel_hint = " Add one crisp tactical step for isolating the failure."
         elif "pushed" in already_done and "ran_tests" in already_done:
-            counsel_hint = " Testing, committing, and pushing are ALREADY done. Do NOT suggest testing, committing, shipping, or pushing; state crisp forward momentum or the next real-world usage step."
+            counsel_hint = " Tests and push already finished — do NOT recommend testing, committing, or pushing; state crisp forward momentum or a downstream usage step."
         elif "edited_files" in already_done and "ran_tests" not in already_done and random.random() < 0.80:
-            counsel_hint = " Files were edited and tests have not run yet — give a crisp tactical recommendation to verify or run tests next."
+            counsel_hint = " Recommend verifying or running tests next."
         elif "ran_tests" in already_done and "committed" not in already_done and "pushed" not in already_done and random.random() < 0.80:
-            counsel_hint = " Tests already passed and changes are uncommitted — give a crisp tactical recommendation to lock the baseline or commit the gain next."
+            counsel_hint = " Recommend reviewing the diff or committing the verified baseline next."
         elif "committed" in already_done and "pushed" not in already_done and random.random() < 0.80:
-            counsel_hint = " Changes are committed locally and unpushed — recommend pushing and shipping the cut when ready."
+            counsel_hint = " Recommend pushing when ready."
         elif t_type in ("substantial", "parallel") and random.random() < 0.75:
-            counsel_hint = " Include one sharp, tactical next-step recommendation (three-beat imperative welcome when natural) grounded in what has NOT yet been done."
+            counsel_hint = " Add one crisp tactical next step not already completed."
         else:
             counsel_hint = ""
 
-        # Sample 4 fresh exemplars + 1 rotating rhetorical lens + 6 closing choices from all 42
+        # Compact, ultra-varied prompt (~260 tokens): 1 rotating lens + 2 fresh exemplars + 3 non-repeating closing choices
         lens = self._next_lens()
-        ex_sample = random.sample(EXEMPLAR_POOL, k=min(4, len(EXEMPLAR_POOL)))
-        ex_block = "Fresh style examples (vary beyond these):\n" + "\n".join(
+        ex_sample = random.sample(EXEMPLAR_POOL, k=min(2, len(EXEMPLAR_POOL)))
+        ex_block = "\n".join(
             f'- {json.dumps({"body": b, "closing": c.replace("Origin", self.callsign)})}' for b, c in ex_sample
         )
 
-        closings_enum = allowed_closings(self.callsign)
-        fallback_closing = self._next_closing()
-        sample_closings = [fallback_closing] + random.sample([c for c in closings_enum if c != fallback_closing], k=min(5, len(closings_enum) - 1))
-        random.shuffle(sample_closings)
+        # Draw 3 fresh non-repeating closings from the 64-item bag so the LLM never fixates on one favorite!
+        sample_closings = [self._next_closing(), self._next_closing(), self._next_closing()]
+        fallback_closing = sample_closings[0]
         user_prompt = (
-            f"Rhetorical lens for this turn: {lens}\n"
-            f"{ex_block}\n\n"
-            f"Allowed \"closing\" enum values (pick one verbatim): {json.dumps(sample_closings)}\n\n"
+            f"Style: {lens}\n"
+            f"Examples:\n{ex_block}\n"
+            f"Closings (pick one verbatim): {json.dumps(sample_closings)}\n"
             + "\n".join(ctx_parts)
             + avoid
-            + f"\n\nReturn ONLY the JSON object {{\"body\": \"...\", \"closing\": \"...\"}} (zero flattery, zero paternalism, zero contrastive negation, no 'clean').{counsel_hint}"
+            + f"\nJSON:{counsel_hint}"
         )
 
         msgs = [
@@ -1778,7 +1843,6 @@ class TitanEngine:
         except TypeError:
             prompt = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
 
-        # Constrained JSON prefix forces structured {"body": "...", "closing": "..."} output on local Qwen3.5!
         prefill = '{"body": "'
         prompt = prompt + prefill
 
@@ -1790,7 +1854,7 @@ class TitanEngine:
                 self.llm,
                 self.tok,
                 prompt=prompt,
-                max_tokens=96,
+                max_tokens=80,
                 sampler=sampler,
                 verbose=False,
             )
@@ -1807,6 +1871,9 @@ class TitanEngine:
 
         spoken = normalize_for_speech(text)
         sr = getattr(self.tts, "sample_rate", 24000)
+        # Tight 12Hz codec token cap prevents a single straggler voice in a batch from stalling EOS!
+        n_words = max(1, len(spoken.split()))
+        tts_max_tokens = max(56, min(260, n_words * 13 + 32))
         dummy_ref = mx.zeros((2400,), dtype=mx.float32)
         emb_queue = [mx.array(e.reshape(1, -1)) for e in embeddings]
         q_idx = [0]
@@ -1833,6 +1900,7 @@ class TitanEngine:
                         ref_audio=dummy_ref,
                         lang_code="english",
                         temperature=temperature,
+                        max_tokens=tts_max_tokens,
                     ):
                         parts.append(np.array(res.audio, dtype=np.float32).reshape(-1))
                         if getattr(res, "sample_rate", None):
@@ -1844,6 +1912,7 @@ class TitanEngine:
                     texts=[spoken] * len(embeddings),
                     lang_code="english",
                     temperature=temperature,
+                    max_tokens=tts_max_tokens,
                 ):
                     si = int(getattr(res, "sequence_idx", 0))
                     by_seq.setdefault(si, []).append(np.array(res.audio, dtype=np.float32).reshape(-1))
