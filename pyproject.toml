@@ -7,7 +7,8 @@ name = "multiplicity"
 version = "3.0.0"
 description = "Multiplicity: always-on local MLX dynamic voice manifold and native macOS Menu Bar app for Claude Code."
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
   "numpy>=1.26.0",
